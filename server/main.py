@@ -120,8 +120,18 @@ class AppState:
         self.queue_workers: dict[int, asyncio.Task] = {}
         # Timeout connessioni — ultimo ping ricevuto per camera
         self.camera_last_ping: dict[int, float] = {}
+        # Tally — stato grezzo per input ATEM ricevuto dal driver (input -> program|preview|off)
+        self.tally_inputs: dict[int, str] = {}
+        self.tally_map: dict[int, int] = {}          # cam_id -> input ATEM
+        self.tally_stream: Optional[bool] = None     # streaming ON AIR (None = ignoto)
+        self.tally_atem_connected: bool = False      # ATEM raggiunto dal driver
+        self.tally_source_alive: bool = False        # driver connesso e dati freschi
+        self.tally_last_msg: float = 0.0             # ts ultimo messaggio dal driver
 
 CAMERA_PING_TIMEOUT = 15  # secondi senza ping → camera considerata morta
+NUM_CAMERAS = 5           # numero camere TV Intercom
+TALLY_STALE_TIMEOUT = 5   # secondi senza dati dal driver → tally "stale"
+TALLY_MAP_PATH = Path(__file__).parent / "tally_map.json"
 
 state = AppState()
 
@@ -154,6 +164,11 @@ async def startup():
 
     # Avvia watchdog connessioni camera
     asyncio.create_task(_camera_watchdog())
+
+    # Tally — carica mapping persistito (o identità) e avvia watchdog staleness
+    state.tally_map = _load_tally_map()
+    log.info(f"Tally mapping: {state.tally_map}")
+    asyncio.create_task(_tally_watchdog())
 
 # ---------------------------------------------------------------------------
 # Helper: notifica la regia
@@ -206,6 +221,82 @@ async def _camera_watchdog():
                 "camera": cam_id,
                 "cameras_online": list(state.operator_connections.keys()),
             })
+
+# ---------------------------------------------------------------------------
+# Tally — mapping, stato per camera, fan-out, watchdog staleness
+# ---------------------------------------------------------------------------
+def _load_tally_map() -> dict[int, int]:
+    """Carica il mapping cam->input da file, o ritorna l'identità 1:1."""
+    try:
+        if TALLY_MAP_PATH.exists():
+            data = json.loads(TALLY_MAP_PATH.read_text(encoding="utf-8"))
+            return {int(k): int(v) for k, v in data.items()}
+    except Exception as e:
+        log.warning(f"Tally map load fallito: {e}")
+    return {i: i for i in range(1, NUM_CAMERAS + 1)}
+
+def _save_tally_map():
+    try:
+        TALLY_MAP_PATH.write_text(
+            json.dumps({str(k): v for k, v in state.tally_map.items()}, indent=2),
+            encoding="utf-8",
+        )
+    except Exception as e:
+        log.warning(f"Tally map save fallito: {e}")
+
+def _tally_source_label() -> str:
+    """Stato della sorgente tally per la regia: live | stale | absent."""
+    if state.tally_source_alive and state.tally_atem_connected:
+        return "live"
+    return "stale" if state.tally_last_msg > 0 else "absent"
+
+def _cam_tally_state(cam_id: int) -> str:
+    """Stato tally di una camera: program | preview | off | unassigned | stale.
+
+    'stale' quando non c'è feed ATEM vivo (l'operatore non deve MAI vedere un
+    falso 'off'). 'unassigned' quando la camera non ha un input mappato/presente.
+    """
+    if not state.tally_source_alive or not state.tally_atem_connected:
+        return "stale"
+    atem_input = state.tally_map.get(cam_id)
+    if atem_input is None:
+        return "unassigned"
+    return state.tally_inputs.get(atem_input, "unassigned")
+
+def _tally_snapshot_msg() -> dict:
+    """Snapshot completo per la regia/dashboard."""
+    return {
+        "type": "tally",
+        "cameras": {str(c): _cam_tally_state(c) for c in range(1, NUM_CAMERAS + 1)},
+        "stream": state.tally_stream,
+        "source": _tally_source_label(),
+        "atem_connected": state.tally_atem_connected,
+    }
+
+async def _push_tally_operator(cam_id: int):
+    ws = state.operator_connections.get(cam_id)
+    if not ws:
+        return
+    try:
+        await ws.send_text(json.dumps({"type": "tally", "state": _cam_tally_state(cam_id)}))
+    except Exception:
+        pass
+
+async def push_tally_all():
+    """Invia a ogni operatore il proprio stato e alla regia lo snapshot completo."""
+    for cam_id in list(state.operator_connections.keys()):
+        await _push_tally_operator(cam_id)
+    await notify_directors(_tally_snapshot_msg())
+
+async def _tally_watchdog():
+    """Se il driver smette di mandare dati → marca stale e avvisa gli operatori."""
+    log.info(f"🔴 Tally watchdog avviato (stale timeout={TALLY_STALE_TIMEOUT}s)")
+    while True:
+        await asyncio.sleep(2)
+        if state.tally_source_alive and (time.time() - state.tally_last_msg) > TALLY_STALE_TIMEOUT:
+            state.tally_source_alive = False
+            log.warning("🔴 Tally: nessun dato dal driver → stale")
+            await push_tally_all()
 
 # ---------------------------------------------------------------------------
 # Helper: recupera audio
@@ -1004,6 +1095,9 @@ async def ws_camera(websocket: WebSocket, camera_id: int):
         "cameras_online": list(state.operator_connections.keys()),
     })
 
+    # Stato tally corrente a questa camera (subito, non aspetta un cambio)
+    await _push_tally_operator(camera_id)
+
     # Se c'è una conference attiva che include questa camera, invitala
     if conference_state["active"] and camera_id in conference_state["cameras"]:
         try:
@@ -1100,6 +1194,9 @@ async def ws_director(websocket: WebSocket):
         "title": state.metadata.get("title", ""),
     }))
 
+    # Snapshot tally corrente per la regia
+    await websocket.send_text(json.dumps(_tally_snapshot_msg()))
+
     try:
         while True:
             data = await websocket.receive_text()
@@ -1122,6 +1219,59 @@ async def ws_director(websocket: WebSocket):
         if websocket in state.director_connections:
             state.director_connections.remove(websocket)
         log.error(f"🎬 Errore WS regia: {e}", exc_info=True)
+
+# ---------------------------------------------------------------------------
+# Tally — REST mapping (dashboard) + WebSocket driver ATEM
+# ---------------------------------------------------------------------------
+class TallyMapRequest(BaseModel):
+    mapping: dict[str, int]   # {"cam_id": atem_input}
+
+@app.get("/api/tally/mapping")
+async def api_tally_mapping_get():
+    return {
+        "mapping": {str(k): v for k, v in state.tally_map.items()},
+        "cameras": NUM_CAMERAS,
+        "inputs": {str(k): v for k, v in state.tally_inputs.items()},
+        "stream": state.tally_stream,
+        "source": _tally_source_label(),
+        "atem_connected": state.tally_atem_connected,
+    }
+
+@app.post("/api/tally/mapping")
+async def api_tally_mapping_set(req: TallyMapRequest):
+    state.tally_map = {int(k): int(v) for k, v in req.mapping.items()}
+    _save_tally_map()
+    await push_tally_all()
+    log.info(f"Tally mapping aggiornato: {state.tally_map}")
+    return {"ok": True, "mapping": {str(k): v for k, v in state.tally_map.items()}}
+
+@app.websocket("/ws/tally")
+async def ws_tally(websocket: WebSocket):
+    """Riceve lo stato tally grezzo (per input ATEM) dal driver locale."""
+    await websocket.accept()
+    log.info("🔴 Driver tally connesso")
+    state.tally_source_alive = True
+    state.tally_last_msg = time.time()
+    await push_tally_all()
+    try:
+        while True:
+            data = await websocket.receive_text()
+            msg = json.loads(data)
+            if msg.get("type") == "tally_state":
+                state.tally_inputs = {int(k): v for k, v in msg.get("inputs", {}).items()}
+                state.tally_stream = msg.get("stream")
+                state.tally_atem_connected = bool(msg.get("atem_connected"))
+                state.tally_last_msg = time.time()
+                state.tally_source_alive = True
+                await push_tally_all()
+    except WebSocketDisconnect:
+        log.warning("🔴 Driver tally disconnesso")
+    except Exception as e:
+        log.error(f"🔴 Errore WS tally: {e}", exc_info=True)
+    finally:
+        state.tally_source_alive = False
+        state.tally_atem_connected = False
+        await push_tally_all()
 
 # ---------------------------------------------------------------------------
 # Manifest dinamico per camera — permette installazione PWA con cam corretta
