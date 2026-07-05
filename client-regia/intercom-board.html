@@ -298,6 +298,44 @@ body {
   color:var(--muted); transition:all 0.15s;
 }
 .master-mute-btn.muted { border-color:var(--red); color:var(--red); background:rgba(255,59,48,0.08); }
+
+/* ─── TALLY MONITOR STRIP ─── */
+.tally-strip {
+  display:flex; align-items:stretch; gap:10px;
+  padding:8px 16px; background:var(--panel);
+  border-bottom:1px solid var(--border);
+}
+.tally-strip-label {
+  display:flex; flex-direction:column; justify-content:center;
+  font-size:10px; letter-spacing:2px; color:var(--muted); min-width:70px;
+}
+.tally-src { font-size:9px; margin-top:3px; letter-spacing:1px; }
+.tally-src.live    { color:var(--green); }
+.tally-src.stale   { color:var(--red); }
+.tally-src.absent  { color:var(--muted); }
+.tally-tiles { display:flex; gap:6px; flex:1; }
+.tally-tile {
+  flex:1; min-width:44px; border-radius:6px; border:1px solid var(--border);
+  background:var(--surface); display:flex; flex-direction:column;
+  align-items:center; justify-content:center; padding:6px 2px;
+  transition:all 0.12s;
+}
+.tally-tile .tt-num { font-size:18px; font-weight:bold; line-height:1; color:var(--muted); }
+.tally-tile .tt-st  { font-size:8px; letter-spacing:1px; color:var(--muted); margin-top:2px; }
+.tally-tile[data-st="program"] { background:#D51F1F; border-color:#ff5c5c; }
+.tally-tile[data-st="program"] .tt-num, .tally-tile[data-st="program"] .tt-st { color:#fff; }
+.tally-tile[data-st="preview"] { background:#00A84E; border-color:#3ee089; }
+.tally-tile[data-st="preview"] .tt-num, .tally-tile[data-st="preview"] .tt-st { color:#fff; }
+.tally-tile[data-st="stale"] { border-color:var(--red); }
+.tally-tile[data-st="stale"] .tt-num { color:#ff7b7b; }
+.tally-stream {
+  min-width:74px; border-radius:6px; border:1px solid var(--border);
+  background:var(--surface); display:flex; flex-direction:column;
+  align-items:center; justify-content:center; font-size:9px; letter-spacing:1px;
+  color:var(--muted); text-align:center;
+}
+.tally-stream.onair { background:#D51F1F; border-color:#ff5c5c; color:#fff; }
+.tally-stream .ts-val { font-weight:bold; font-size:11px; margin-top:2px; }
 </style>
 </head>
 <body>
@@ -368,6 +406,13 @@ body {
   <button class="master-mute-btn" id="masterMuteBtn" onclick="toggleMasterMute()" title="Muta/smuta tutto l'audio in arrivo">🔊 MASTER</button>
   <div class="sep"></div>
   <button class="mode-btn" id="btnMicTest" onclick="testMic()" style="color:var(--yellow);border-color:var(--yellow)" title="Verifica che il microfono funzioni">🎤 TEST MIC</button>
+</div>
+
+<!-- Tally monitor -->
+<div class="tally-strip">
+  <div class="tally-strip-label">TALLY<span class="tally-src absent" id="tallySrc">— sorgente</span></div>
+  <div class="tally-tiles" id="tallyTiles"></div>
+  <div class="tally-stream" id="tallyStream">STREAM<span class="ts-val" id="tallyStreamVal">—</span></div>
 </div>
 
 <div class="grid">
@@ -1170,9 +1215,71 @@ function toggleMasterMute() {
       masterMuted ? 'warn' : 'ok');
 }
 
+// ---------------------------------------------------------------------------
+// TALLY MONITOR — riceve lo snapshot dal server via /ws/director
+// ---------------------------------------------------------------------------
+let tallyWs = null, tallyWsRetry = null;
+const TT_ST = { program:'ON AIR', preview:'PREVIEW', off:'OFF', unassigned:'N/A', stale:'—' };
+
+function buildTallyTiles() {
+  const c = document.getElementById('tallyTiles');
+  if (!c) return;
+  c.innerHTML = '';
+  for (let i = 1; i <= NUM_CAMS; i++) {
+    const t = document.createElement('div');
+    t.className = 'tally-tile';
+    t.id = `tt${i}`;
+    t.dataset.st = 'off';
+    t.innerHTML = `<span class="tt-num">${i}</span><span class="tt-st">OFF</span>`;
+    c.appendChild(t);
+  }
+}
+
+function applyTallySnapshot(msg) {
+  const cams = msg.cameras || {};
+  for (let i = 1; i <= NUM_CAMS; i++) {
+    const t = document.getElementById(`tt${i}`);
+    if (!t) continue;
+    const st = cams[String(i)] || 'off';
+    t.dataset.st = st;
+    const lbl = t.querySelector('.tt-st');
+    if (lbl) lbl.textContent = TT_ST[st] || st.toUpperCase();
+  }
+  // Stato sorgente
+  const src = document.getElementById('tallySrc');
+  if (src) {
+    const s = msg.source || 'absent';
+    src.className = 'tally-src ' + s;
+    src.textContent = s === 'live' ? '● live' : s === 'stale' ? '● stale' : '— sorgente';
+  }
+  // Stream ON AIR
+  const strip = document.getElementById('tallyStream');
+  const sval  = document.getElementById('tallyStreamVal');
+  if (strip && sval) {
+    if (msg.stream === true)  { strip.classList.add('onair');  sval.textContent = 'ON AIR'; }
+    else if (msg.stream === false) { strip.classList.remove('onair'); sval.textContent = 'idle'; }
+    else { strip.classList.remove('onair'); sval.textContent = '—'; }
+  }
+}
+
+function connectTallyWS() {
+  const p = location.protocol === 'https:' ? 'wss' : 'ws';
+  tallyWs = new WebSocket(`${p}://${location.host}/ws/director`);
+  tallyWs.onopen  = () => { if (tallyWsRetry) clearTimeout(tallyWsRetry); log('Monitor tally connesso', 'ok'); };
+  tallyWs.onclose = () => { tallyWsRetry = setTimeout(connectTallyWS, 3000); };
+  tallyWs.onmessage = (e) => {
+    try {
+      const m = JSON.parse(e.data);
+      if (m.type === 'tally') applyTallySnapshot(m);
+    } catch (x) {}
+  };
+}
+
 // Avvio
 buildMatrix();
 buildConfButtons();
+buildTallyTiles();
+connectTallyWS();
 // Enumera periferiche e avvia VU overlay
 // Su mobile: al primo tocco (serve interazione per getUserMedia)
 document.addEventListener('touchstart', function initOvSetup() {

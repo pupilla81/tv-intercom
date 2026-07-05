@@ -697,6 +697,18 @@ input[type=range].sl::-webkit-slider-thumb {
       ">—</div>
     </div>
 
+    <!-- TALLY compatto -->
+    <div id="p-tally" style="padding:9px 13px;border-bottom:1px solid var(--border);flex-shrink:0;">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+        <span style="font-size:9px;letter-spacing:2px;color:var(--muted);">TALLY</span>
+        <span style="font-size:9px;letter-spacing:1px;">
+          <span id="p-tally-src" style="color:var(--muted);">— assente</span>
+          <span id="p-tally-stream" style="color:var(--muted);margin-left:8px;">STREAM —</span>
+        </span>
+      </div>
+      <div id="p-tally-tiles" style="display:flex;gap:5px;"></div>
+    </div>
+
     <div class="ncb" id="ncb" style="display:none;">
       <div class="ncb-lbl">PROSSIMO CUE</div>
       <div class="ncb-txt" id="ncb-txt">—</div>
@@ -748,6 +760,26 @@ input[type=range].sl::-webkit-slider-thumb {
         <button class="btn a w" onclick="saveSTTSettings()"
           title="Applica le impostazioni STT al server">APPLICA</button>
         <div id="stt-settings-status" style="font-size:9px;color:var(--muted);min-height:14px;letter-spacing:1px;"></div>
+      </div>
+    </div>
+
+    <!-- ── TALLY ── -->
+    <div class="sec" style="border-radius:4px;overflow:hidden;margin-bottom:16px;">
+      <div class="sec-h">📺 TALLY — MAPPING &amp; STATO</div>
+      <div class="sec-b" style="display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;gap:14px;font-size:10px;letter-spacing:1px;flex-wrap:wrap;">
+          <span>SORGENTE: <span id="ts-src" style="color:var(--muted);">—</span></span>
+          <span>STREAM: <span id="ts-stream" style="color:var(--muted);">—</span></span>
+          <span>ATEM: <span id="ts-atem" style="color:var(--muted);">—</span></span>
+        </div>
+        <div class="flbl">MAPPING CAMERA → INPUT ATEM</div>
+        <div style="font-size:9px;color:var(--muted);margin-bottom:2px;letter-spacing:0;">
+          Camere senza input presente sul mixer restano "non assegnate"
+        </div>
+        <div id="tally-map-rows" style="display:flex;flex-direction:column;gap:6px;"></div>
+        <button class="btn a w" onclick="saveTallyMapping()"
+          title="Salva il mapping sul server (nessun riavvio del driver)">SALVA MAPPING</button>
+        <div id="tally-map-status" style="font-size:9px;color:var(--muted);min-height:14px;letter-spacing:1px;"></div>
       </div>
     </div>
   </div>
@@ -853,6 +885,7 @@ let autoScroll = true;
 window.addEventListener('load', () => {
   buildCamGrid(); clock(); connectWS();
   loadVoices(); pollStatus(); refreshScripts();
+  buildPrompterTally();
   setInterval(pollStatus, 5000);
 });
 
@@ -897,6 +930,8 @@ function onMsg(m) {
     case 'camera_disconnected':
       camsOnline = new Set(m.cameras_online||[]);
       updateCams(); addLog(`CAM ${m.camera} disconnessa`,'warn'); break;
+    case 'tally':
+      onTally(m); break;
     case 'cue_fired':
       onCueFired(m); break;
     case 'cue_skipped':
@@ -1841,6 +1876,116 @@ function fmtUp(s) {
 function buildSettingsPage() {
   buildCamLinks();
   updateSettingsUptime();
+  loadTallyMapping();
+}
+
+/* ══ TALLY ══ */
+const TALLY_CAMS = 5, TALLY_INPUTS = 8;
+const P_TT_ST = { program:'ON AIR', preview:'PRV', off:'OFF', unassigned:'N/A', stale:'—' };
+const P_TT_COL = {
+  program:['#D51F1F','#fff'], preview:['#00A84E','#fff'],
+  off:['','var(--muted)'], unassigned:['#14181c','var(--muted)'], stale:['#2a1414','#ff7b7b']
+};
+
+function buildPrompterTally() {
+  const c = document.getElementById('p-tally-tiles');
+  if (!c) return;
+  c.innerHTML = '';
+  for (let i = 1; i <= TALLY_CAMS; i++) {
+    const t = document.createElement('div');
+    t.id = `ptt${i}`;
+    t.dataset.st = 'off';
+    t.style.cssText = 'flex:1;text-align:center;border:1px solid var(--border);border-radius:3px;padding:4px 0;font-size:9px;letter-spacing:1px;color:var(--muted);';
+    t.innerHTML = `<b style="font-size:12px;">${i}</b><br><span class="ptt-st">OFF</span>`;
+    c.appendChild(t);
+  }
+}
+
+function _tallySrcInfo(source) {
+  return source === 'live'  ? ['● live', 'var(--green)']
+       : source === 'stale' ? ['● stale', 'var(--red)']
+       :                      ['— assente', 'var(--muted)'];
+}
+function _tallyStreamInfo(stream) {
+  return stream === true  ? ['ON AIR', 'var(--red)']
+       : stream === false ? ['idle', 'var(--muted)']
+       :                    ['—', 'var(--muted)'];
+}
+function updateTallyStatus(source, stream, atem) {
+  const [st, sc] = _tallySrcInfo(source);
+  const [wt, wc] = _tallyStreamInfo(stream);
+  const set = (id, t, c) => { const e = document.getElementById(id); if (e) { e.textContent = t; e.style.color = c; } };
+  set('p-tally-src', st, sc);
+  set('p-tally-stream', 'STREAM ' + wt, wc);
+  set('ts-src', st, sc);
+  set('ts-stream', wt, wc);
+  set('ts-atem', atem ? 'connesso' : 'assente', atem ? 'var(--green)' : 'var(--muted)');
+}
+
+function onTally(m) {
+  const cams = m.cameras || {};
+  for (let i = 1; i <= TALLY_CAMS; i++) {
+    const t = document.getElementById(`ptt${i}`);
+    if (!t) continue;
+    const st = cams[String(i)] || 'off';
+    const [bg, fg] = P_TT_COL[st] || P_TT_COL.off;
+    t.dataset.st = st;
+    t.style.background = bg;
+    t.style.color = fg;
+    t.style.borderColor = st === 'stale' ? 'var(--red)' : 'var(--border)';
+    const lbl = t.querySelector('.ptt-st');
+    if (lbl) lbl.textContent = P_TT_ST[st] || st.toUpperCase();
+  }
+  updateTallyStatus(m.source, m.stream, m.atem_connected);
+}
+
+async function loadTallyMapping() {
+  try {
+    const r = await fetch(`${S}/api/tally/mapping`);
+    const d = await r.json();
+    const rows = document.getElementById('tally-map-rows');
+    if (rows) {
+      rows.innerHTML = '';
+      const n = d.cameras || TALLY_CAMS;
+      for (let i = 1; i <= n; i++) {
+        const val = (d.mapping && d.mapping[String(i)]) || i;
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:11px;';
+        row.innerHTML = `<span style="min-width:52px;">CAM ${i}</span>` +
+          `<span style="color:var(--muted);">→ input</span>` +
+          `<input type="number" min="1" max="${TALLY_INPUTS}" value="${val}" id="tmap-${i}" class="inp" style="width:60px;padding:4px 6px;"/>`;
+        rows.appendChild(row);
+      }
+    }
+    updateTallyStatus(d.source, d.stream, d.atem_connected);
+  } catch(e) {
+    const el = document.getElementById('tally-map-status');
+    if (el) { el.textContent = 'Errore caricamento mapping'; el.style.color = 'var(--red)'; }
+  }
+}
+
+async function saveTallyMapping() {
+  const el = document.getElementById('tally-map-status');
+  const mapping = {};
+  for (let i = 1; i <= TALLY_CAMS; i++) {
+    const inp = document.getElementById(`tmap-${i}`);
+    if (inp) mapping[String(i)] = parseInt(inp.value) || i;
+  }
+  try {
+    const r = await fetch(`${S}/api/tally/mapping`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mapping }),
+    });
+    const d = await r.json();
+    if (d.ok) {
+      if (el) { el.textContent = '✓ Mapping salvato'; el.style.color = 'var(--green)'; }
+      addLog('Tally: mapping salvato', 'ok');
+      setTimeout(() => { if (el) el.textContent = ''; }, 2500);
+    }
+  } catch(e) {
+    if (el) { el.textContent = 'Errore salvataggio'; el.style.color = 'var(--red)'; }
+  }
 }
 
 function buildCamLinks() {
