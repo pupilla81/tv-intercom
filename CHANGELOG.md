@@ -1,3 +1,11 @@
+## [0.14.1] - 2026-12-14 — Chiavi fuori dal codice
+
+### Sicurezza
+- **Chiave e secret LiveKit tolti dal codice**: in `server/livekit_manager.py` erano scritti come valori predefiniti e la repo è pubblica. Ora arrivano solo da `LIVEKIT_KEY` e `LIVEKIT_SECRET`; se una delle due manca il server **non parte** e lo dice nel log. Le chiavi vecchie restano leggibili nella storia di git: vanno considerate compromesse e sostituite (rotazione sul server LiveKit)
+- **La API key Deepgram non arriva più al browser**: `GET /api/stt/token` restituiva la key vera a chiunque chiamasse l'indirizzo. Ora il server chiede a Deepgram un token temporaneo (`POST /v1/auth/grant`, 30 s) e manda alla dashboard solo quello (`access_token`); il WebSocket di Deepgram si apre con `['bearer', token]` e resta aperto anche dopo la scadenza. La key deve avere ruolo **Member** o superiore
+- Dashboard: il token viene chiesto dopo il permesso del microfono, così non scade mentre il browser aspetta la conferma; se il server non lo concede, il log STT mostra il motivo
+- Controllate anche le chiavi ElevenLabs e Deepgram: nel codice e nella storia della repo non ci sono, arrivano solo da `ELEVENLABS_API_KEY` e `DEEPGRAM_API_KEY` (facoltative: senza, TTS e STT restano disattivati)
+
 ## [0.14.0] - 2026-12-14 — Etichette camere e tally ATEM provato sul mixer
 
 Unita in `main` dal branch `feature/camera-labels`. Il tally ATEM, entrato con la 0.13.0, è stato provato per la prima volta con un ATEM Mini Pro vero: tagli, transizioni AUTO, driver spento e riavvio dell'ATEM (il tally torna da solo appena il mixer è pronto) verificati sui telefoni. Guida al driver: [`docs/tally-atem.md`](docs/tally-atem.md).

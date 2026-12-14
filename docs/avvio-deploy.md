@@ -13,6 +13,15 @@ pip install -r server/requirements.txt
 
 ### 2. Avvia il server
 
+Il server legge le chiavi solo dalle variabili d'ambiente, mai dal codice. Senza `LIVEKIT_KEY` e `LIVEKIT_SECRET` non parte.
+
+| Variabile | Obbligatoria | Uso |
+|---|---|---|
+| `LIVEKIT_URL` | no (default `ws://localhost:7880`) | Indirizzo del server LiveKit per i client |
+| `LIVEKIT_KEY`, `LIVEKIT_SECRET` | **sì** | Stessa coppia della sezione `keys` del server LiveKit |
+| `ELEVENLABS_API_KEY` | no | TTS; senza, le istruzioni arrivano solo come testo |
+| `DEEPGRAM_API_KEY` | no | STT nel browser; ruolo Member o superiore (il browser riceve solo token temporanei) |
+
 ```bash
 cd server
 uvicorn main:app --host 0.0.0.0 --port 8000 --reload
@@ -77,6 +86,8 @@ After=network.target
 User=ubuntu
 WorkingDirectory=/home/ubuntu/tv-intercom/server
 Environment="PATH=/home/ubuntu/tv-intercom/venv/bin"
+# Chiavi in un file leggibile solo da root (chmod 600), una per riga: NOME=valore
+EnvironmentFile=/etc/tv-intercom.env
 ExecStart=/home/ubuntu/tv-intercom/venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000
 Restart=always
 

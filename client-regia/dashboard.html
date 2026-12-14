@@ -2025,14 +2025,25 @@ async function sttStartAuto() {
   btn.textContent = '⏳ Connessione...'; btn.disabled = true;
 
   try {
-    // 1. Prendi API key dal server
-    const r = await fetch(`${S}/api/stt/token`);
-    if (!r.ok) throw new Error('API key Deepgram non disponibile');
-    const {api_key} = await r.json();
-
-    // 2. Avvia stream microfono + VU meter
+    // 1. Avvia stream microfono + VU meter (prima del token: il permesso
+    //    del microfono può richiedere più dei 30 s di validità del token)
     const stream = await sttStartVu();
     if (!stream) throw new Error('Impossibile accedere al microfono');
+
+    // 2. Token Deepgram temporaneo dal server (30 s, serve solo ad aprire
+    //    il WebSocket; la API key non arriva mai al browser)
+    let access_token;
+    try {
+      const r = await fetch(`${S}/api/stt/token`, {cache: 'no-store'});
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        throw new Error(d.detail || 'Token Deepgram non disponibile');
+      }
+      ({access_token} = await r.json());
+    } catch (tokErr) {
+      sttStopVu();
+      throw tokErr;
+    }
 
     // 3. Connetti a Deepgram via WebSocket
     // Usiamo encoding=opus (webm/opus via MediaRecorder) — nessun ScriptProcessorNode
@@ -2041,7 +2052,7 @@ async function sttStartAuto() {
       'encoding=linear16&sample_rate=16000&channels=1' +
       '&language=it&model=nova-2&punctuate=true&interim_results=true' +
       '&utterance_end_ms=1000&vad_events=true',
-      ['token', api_key]
+      ['bearer', access_token]
     );
 
     sttDgWs.onopen = async () => {

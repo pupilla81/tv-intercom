@@ -28,9 +28,20 @@ log = logging.getLogger("intercom.livekit")
 # ---------------------------------------------------------------------------
 # Configurazione
 # ---------------------------------------------------------------------------
+# Chiave e secret LiveKit arrivano SOLO dalle variabili d'ambiente, mai dal
+# codice (la repo è pubblica). Se mancano il server non parte.
 LIVEKIT_URL    = os.environ.get("LIVEKIT_URL", "ws://localhost:7880")
-LIVEKIT_KEY    = os.environ.get("LIVEKIT_KEY", "APImUBHGnXDL4MP")
-LIVEKIT_SECRET = os.environ.get("LIVEKIT_SECRET", "DvY79pRJ47gOTBKZDtmLCH3NgZ4WFGhyqTTs4mgcdNL")
+LIVEKIT_KEY    = os.environ.get("LIVEKIT_KEY", "").strip()
+LIVEKIT_SECRET = os.environ.get("LIVEKIT_SECRET", "").strip()
+
+_missing = [n for n, v in (("LIVEKIT_KEY", LIVEKIT_KEY),
+                           ("LIVEKIT_SECRET", LIVEKIT_SECRET)) if not v]
+if _missing:
+    raise RuntimeError(
+        f"Variabili d'ambiente mancanti: {', '.join(_missing)}. "
+        "Impostale con la stessa coppia chiave/secret della sezione 'keys' "
+        "del server LiveKit (livekit.yaml) prima di avviare il server."
+    )
 
 NUM_CAMERAS = 5
 
