@@ -50,6 +50,7 @@ class TimelineEngine:
         self.on_finished = on_finished
         self._clock = clock
         self._t0: Optional[float] = None          # clock() allo start
+        self._stopped_at: Optional[float] = None  # clock() allo stop: il timecode si ferma qui
         self._started_at: Optional[float] = None  # time.time() allo start (per i client)
         self._task: Optional[asyncio.Task] = None
         self._history: list[FiredCue] = []
@@ -67,11 +68,18 @@ class TimelineEngine:
         return self._t0 is not None
 
     @property
+    def clock_running(self) -> bool:
+        """L'orologio dello show corre: partito e non fermato. Resta vero anche
+        dopo l'ultima cue (lo show continua), a differenza di `running`."""
+        return self._t0 is not None and self._stopped_at is None
+
+    @property
     def elapsed(self) -> float:
-        """Secondi trascorsi da T0 (0 se non partito)."""
+        """Secondi trascorsi da T0 (0 se non partito, congelato dopo lo stop)."""
         if self._t0 is None:
             return 0.0
-        return max(0.0, self._clock() - self._t0)
+        end = self._stopped_at if self._stopped_at is not None else self._clock()
+        return max(0.0, end - self._t0)
 
     @property
     def next_cue(self) -> Optional[Cue]:
@@ -80,7 +88,8 @@ class TimelineEngine:
     def status(self) -> dict:
         nxt = self.next_cue
         return {
-            "running": self.running,
+            "running": self.running,            # il loop delle cue è attivo
+            "clock_running": self.clock_running,  # il timecode avanza
             "started": self.started,
             "finished": self.finished,
             "started_at": self._started_at,     # epoch secondi (time.time) di T0
@@ -104,6 +113,7 @@ class TimelineEngine:
         if not self.cues:
             raise RuntimeError("Nessuna cue a tempo nel copione")
         self._t0 = self._clock()
+        self._stopped_at = None
         self._started_at = time.time()
         self.finished = False
         self._task = asyncio.get_running_loop().create_task(self._run())
@@ -111,11 +121,14 @@ class TimelineEngine:
                  f"ultima a {format_seconds(self.cues[-1].trigger.at_seconds)}")
 
     def stop(self) -> bool:
-        """Ferma l'orologio. Le cue già scattate restano tali. Ritorna True se era in corso."""
-        was_running = self.running
+        """Ferma l'orologio (il timecode si congela) e le cue. Le cue già scattate
+        restano tali. Ritorna True se l'orologio o il loop erano in corso."""
+        was_running = self.running or self.clock_running
         if self._task is not None:
             self._task.cancel()
         self._task = None
+        if self.clock_running:
+            self._stopped_at = self._clock()
         if was_running:
             log.info(f"⏱ Timeline STOP a {format_seconds(self.elapsed)}")
         return was_running
@@ -124,6 +137,7 @@ class TimelineEngine:
         """Ferma, azzera T0 e riarma tutte le cue a tempo."""
         self.stop()
         self._t0 = None
+        self._stopped_at = None
         self._started_at = None
         self.finished = False
         for c in self.cues:

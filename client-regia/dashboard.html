@@ -58,6 +58,21 @@ body::before {
 .hled.warn{ background:var(--amber); box-shadow:0 0 5px var(--amber); animation:blink 1s infinite; }
 .hled.err { background:var(--red); box-shadow:0 0 5px var(--red); }
 .hdr-space { flex:1; }
+
+/* ─── TIMECODE TIMELINE (header, visibile in tutte le schede) ─── */
+.tc-box   { display:flex; align-items:center; gap:10px; }
+.tc-lbl   { font-size:10px; letter-spacing:2px; color:var(--muted); min-width:76px; text-align:right; }
+.tc-lbl.run  { color:var(--green); }
+.tc-lbl.stop { color:var(--amber); }
+.tc-val   { font-size:24px; letter-spacing:2px; color:var(--dim); min-width:176px; text-align:center; }
+.tc-val.ready { color:var(--text); }
+.tc-val.run   { color:var(--green); text-shadow:0 0 8px rgba(0,232,122,0.35); }
+.tc-val.stop  { color:var(--amber); }
+.tc-fps   { display:flex; border:1px solid var(--border2); border-radius:2px; overflow:hidden; }
+.tc-fps button { background:transparent; border:none; color:var(--muted); font-family:var(--mono);
+                 font-size:10px; letter-spacing:1px; padding:4px 8px; cursor:pointer; }
+.tc-fps button.on { background:var(--amber-dim); color:var(--amber); }
+.tc-btn   { padding:5px 12px; }
 .hdr-clock { font-size:18px; letter-spacing:3px; color:var(--amber); }
 .hdr-date  { font-size:10px; letter-spacing:2px; color:var(--muted); text-align:right; }
 
@@ -464,6 +479,17 @@ input[type=range].sl::-webkit-slider-thumb {
   <div class="hled-group">
     <div class="hled" id="h-sc"></div>
     <span id="h-sc-lbl" style="color:var(--muted)">COPIONE</span>
+  </div>
+  <div class="vsep"></div>
+  <div class="tc-box" title="Timecode della timeline: tempo trascorso dallo START (T0), orologio del server">
+    <span class="tc-lbl" id="tc-state">STT</span>
+    <span class="tc-val" id="tc-val">--:--:--:--</span>
+    <div class="tc-fps" title="Fotogrammi al secondo del timecode">
+      <button id="tc-fps-25" onclick="setFps(25)">25</button>
+      <button id="tc-fps-50" onclick="setFps(50)">50</button>
+    </div>
+    <button class="btn g tc-btn" id="tl-start" onclick="tlStart()" style="display:none" disabled>▶ START</button>
+    <button class="btn r tc-btn" id="tl-stop"  onclick="tlStop()"  style="display:none" disabled>■ STOP</button>
   </div>
   <div class="hdr-space"></div>
   <div style="text-align:right;">
@@ -886,6 +912,7 @@ window.addEventListener('load', () => {
   buildCamGrid(); clock(); connectWS();
   loadVoices(); pollStatus(); refreshScripts();
   buildPrompterTally();
+  renderTlControls(); tcLoop();
   setInterval(pollStatus, 5000);
 });
 
@@ -922,8 +949,21 @@ function onMsg(m) {
     case 'init':
       camsOnline = new Set(m.cameras_online||[]);
       updateCams();
+      setTimeline(m.mode||'stt', m.timeline||null, true);
       if(m.script_loaded) { led('sc','on','COPIONE'); pollStatus(); loadCues(); }
       break;
+    case 'timeline_started':
+      setTimeline('timeline', m, true);
+      addLog(`⏱ Timeline START (${m.source==='audio'?'segnale audio':'manuale'})`,'ok');
+      if (m.tts_cache?.warning) { addLog(`⚠ ${m.tts_cache.warning}`,'warn'); toast('Cache audio incompleta','a'); }
+      pollStatus(); break;
+    case 'timeline_stopped':
+      setTimeline('timeline', m, true);
+      if (m.reason === 'manual') addLog(`⏱ Timeline STOP a ${fmtTC(m.elapsed||0, tcFps)}`,'warn');
+      pollStatus(); break;
+    case 'timeline_finished':
+      setTimeline('timeline', m, true);
+      addLog('⏱ Tutte le cue a tempo sono uscite (il timecode continua)','ok'); break;
     case 'camera_connected':
       camsOnline = new Set(m.cameras_online||[]);
       updateCams(); addLog(`CAM ${m.camera} connessa`,'ok'); break;
@@ -960,11 +1000,13 @@ function onMsg(m) {
       // chunk trascrizione in arrivo — aggiorna box prompter
       updatePrompterSTT(true, m.text); break;
     case 'engine_reset':
+      if (m.timeline) setTimeline('timeline', m.timeline, true);
       addLog('Engine resettato','warn'); loadCues(); pollStatus(); break;
     case 'scene_changed':
       addLog(`Scena attiva: ${m.scene_id}`, 'ok'); break;
     case 'script_cleared':
       cues=[]; led('sc','off','COPIONE');
+      setTimeline('stt', null, true);
       addLog('Copione e cache TTS cancellati dal server','warn');
       renderCueList(); renderManualCues(); renderScript(); populateSceneSelect();
       break;
@@ -1014,7 +1056,111 @@ function onCueFired(m) {
 
 /* ══ STATUS ══ */
 async function pollStatus() {
-  try { const r = await fetch(`${S}/api/status`); status = await r.json(); updateUI(); } catch(e){}
+  try {
+    const sent = Date.now(), t0 = performance.now();
+    const r = await fetch(`${S}/api/status`); status = await r.json();
+    if (status.timeline) syncClock(status.timeline.server_time, (performance.now() - t0) / 1000);
+    // Un evento WS arrivato durante la richiesta è più recente di questa risposta
+    if (tlEventAt < sent) setTimeline(status.mode||'stt', status.timeline||null, false);
+    updateUI();
+  } catch(e){}
+}
+
+/* ══ TIMELINE: timecode + START / STOP ══ */
+let tl = null;          // stato timeline dal server (null = nessun copione a tempo)
+let tlMode = 'stt';
+let tlEventAt = 0;      // ora locale dell'ultimo evento WS sulla timeline
+let clockSync = null;   // { offset: ora server − ora locale (s), rtt, at }
+let tcFps = (() => { try { return Number(localStorage.getItem('tc_fps')) === 50 ? 50 : 25; } catch(e) { return 25; } })();
+
+function syncClock(serverTime, rtt) {
+  if (serverTime == null) return;
+  const offset = serverTime + rtt / 2 - Date.now() / 1000, now = Date.now();
+  // Tiene il campione con meno latenza; lo rinnova comunque ogni 30 s
+  if (!clockSync || rtt <= clockSync.rtt * 1.5 || now - clockSync.at > 30000)
+    clockSync = { offset, rtt, at: now };
+}
+const serverNow = () => Date.now() / 1000 + (clockSync ? clockSync.offset : 0);
+
+function setTimeline(mode, t, fromEvent) {
+  tlMode = mode; tl = t;
+  if (fromEvent) {
+    tlEventAt = Date.now();
+    if (!clockSync && t && t.server_time != null) syncClock(t.server_time, 0);
+  }
+  renderTlControls();
+}
+
+function tlElapsed() {
+  if (!tl || !tl.started) return 0;
+  if (tl.clock_running && tl.started_at) return Math.max(0, serverNow() - tl.started_at);
+  return tl.elapsed || 0;   // fermato: tempo congelato allo STOP
+}
+
+// 86.48 s a 25 fps → "00:01:26:12" (ore:minuti:secondi:fotogrammi)
+function fmtTC(sec, fps) {
+  const tot = Math.floor(sec * fps + 1e-6), f = tot % fps, s = Math.floor(tot / fps);
+  const p = n => String(n).padStart(2, '0');
+  return `${p(Math.floor(s / 3600))}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}:${p(f)}`;
+}
+
+let tcLast = '';
+function tcLoop() {
+  const el = document.getElementById('tc-val');
+  let txt = '--:--:--:--', cls = 'tc-val';
+  if (tlMode === 'timeline' && tl) {
+    txt = fmtTC(tlElapsed(), tcFps);
+    cls = 'tc-val ' + (!tl.started ? 'ready' : tl.clock_running ? 'run' : 'stop');
+  }
+  if (txt !== tcLast) { el.textContent = txt; tcLast = txt; }
+  if (el.className !== cls) el.className = cls;
+  requestAnimationFrame(tcLoop);
+}
+
+function renderTlControls() {
+  const on = tlMode === 'timeline' && !!tl;
+  const st = document.getElementById('tc-state');
+  let lbl = 'STT', cls = 'tc-lbl';
+  if (on) {
+    if (!tl.started)           { lbl = 'PRONTO'; }
+    else if (!tl.clock_running){ lbl = 'FERMO';      cls += ' stop'; }
+    else if (tl.finished)      { lbl = 'CUE FINITE'; cls += ' run'; }
+    else                       { lbl = 'IN CORSO';   cls += ' run'; }
+  }
+  st.textContent = lbl; st.className = cls;
+  const bs = document.getElementById('tl-start'), bp = document.getElementById('tl-stop');
+  bs.style.display = bp.style.display = on ? '' : 'none';
+  bs.disabled = !(on && !tl.started);
+  bp.disabled = !(on && tl.clock_running);
+  bs.title = on && tl.started ? 'Già avviata: RESET per ripartire' : 'Fissa T0 adesso e avvia la timeline';
+  document.getElementById('tc-fps-25').className = tcFps === 25 ? 'on' : '';
+  document.getElementById('tc-fps-50').className = tcFps === 50 ? 'on' : '';
+}
+
+function setFps(f) {
+  tcFps = f;
+  try { localStorage.setItem('tc_fps', String(f)); } catch(e) {}
+  renderTlControls();
+}
+
+async function tlStart() {
+  document.getElementById('tl-start').disabled = true;
+  try {
+    const r = await fetch(`${S}/api/timeline/start`, { method:'POST',
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify({source:'manual'}) });
+    const d = await r.json();
+    if (!r.ok) { toast(d.detail || 'START rifiutato', 'e'); addLog(`⏱ START rifiutato: ${d.detail || r.status}`, 'err'); }
+  } catch(e) { toast('Server non raggiungibile', 'e'); }
+  renderTlControls();
+}
+
+async function tlStop() {
+  if (!confirm('Fermare la timeline?\nIl timecode si ferma e le cue a tempo non partono più.\nPer ripartire servirà RESET.')) return;
+  try {
+    const r = await fetch(`${S}/api/timeline/stop`, { method:'POST' });
+    const d = await r.json();
+    if (!r.ok) toast(d.detail || 'STOP rifiutato', 'e');
+  } catch(e) { toast('Server non raggiungibile', 'e'); }
 }
 
 function updateUI() {

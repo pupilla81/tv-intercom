@@ -837,7 +837,7 @@ async def api_reset():
     log.info("🔄 Engine RESET richiesto")
     if state.timeline:
         # Ferma l'orologio, azzera T0 e riarma le cue a tempo
-        was_running = state.timeline.running
+        was_running = state.timeline.running or state.timeline.clock_running
         state.timeline.reset()
         log.info(f"  Timeline reset (era {'in corso' if was_running else 'fermo'})")
     if state.engine:
@@ -901,7 +901,7 @@ async def api_timeline_stop():
     if not state.timeline:
         raise HTTPException(status_code=400,
                             detail="Il copione caricato non è in modalità Timeline")
-    was_running = state.timeline.running
+    was_running = state.timeline.running or state.timeline.clock_running
     await _stop_timeline("manual")
     return {"ok": True, "was_running": was_running, **state.timeline.status()}
 

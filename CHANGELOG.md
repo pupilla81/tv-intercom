@@ -14,6 +14,12 @@
 - `cues_time` nei conteggi (`/api/status`, upload, convert); `at_seconds` in `/api/cues` e nel prompter
 - **Avviso cache TTS** in modalità Timeline (al caricamento e allo start), senza generare: la pre-generazione resta manuale
 
+- **Timecode e START/STOP nell'intestazione della dashboard**, visibili in tutte le schede (Home, Prompter, Settings):
+  - timecode `hh:mm:ss:ff` a 25 o 50 fps, commutabile (scelta ricordata dal browser); calcolato sull'orologio del server, sincronizzato a ogni polling di stato
+  - stati PRONTO / IN CORSO / CUE FINITE / FERMO; START solo da PRONTO, STOP con conferma
+  - dopo l'ultima cue il timecode continua (lo show prosegue); allo STOP si congela, anche dopo un ricaricamento della pagina
+  - `TimelineEngine`: campo `clock_running` e tempo congelato allo stop; `/api/timeline/stop` ferma anche l'orologio dopo l'ultima cue
+
 ### Modificato
 - Il copione viene validato **prima** di resettare lo show caricato e, per l'upload, prima di scriverlo su disco
 - `/ws/director`: un comando rifiutato risponde con `{"type": "error"}` invece di chiudere la connessione regia
