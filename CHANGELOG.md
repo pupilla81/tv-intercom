@@ -9,6 +9,9 @@
 - **Intercom-board**: nome sotto "CAM N" nei tasti della matrice (colonna allargata a 96 px), sotto "C N" nei tasti conference (ora su più righe, per leggere i nomi), nello stato "TX →", nello stato della conference, nei log e nei tooltip
 - **App operatore** (`operator-livekit.html` e PWA istruzioni `index.html`): nome sotto il numero grande ("CAMERA" resta sopra), nella schermata ENTRA IN SERVIZIO ("2 · STEADICAM") e nel titolo del lettore sulla schermata di blocco ("TV Intercom — 2 · STEADICAM"); l'ultimo nome ricevuto è ricordato dal telefono
 
+### Corretto
+- **App Android ferma alla versione vecchia della pagina operatore**: la WebView dell'app riusava dalla sua cache `operator-livekit.html` e non vedeva gli aggiornamenti del server. Ora le pagine e gli script di `/operator/` hanno `Cache-Control: no-cache`: a ogni apertura il telefono chiede al server se sono cambiate (se no, risposta 304 senza scaricarle di nuovo)
+
 Invariati: nome dell'app sul telefono (manifest, "CAM N") e notifica push del service worker (non usata dal server).
 
 ## [0.13.0] - 2026-12-14 — Modalità Timeline

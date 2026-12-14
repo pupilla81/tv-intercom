@@ -98,7 +98,8 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 app.add_middleware(RequestLoggingMiddleware)
 
 class NoStoreMiddleware(BaseHTTPMiddleware):
-    """Il browser non deve mai riusare risposte API o la pagina della regia.
+    """Il browser non deve mai riusare risposte API o la pagina della regia,
+    e deve sempre ricontrollare le pagine dell'app operatore.
     Chrome, duplicando una scheda o tornando indietro nella cronologia, riusa
     le risposte in memoria anche se vecchie: una /api/status di qualche secondo
     prima falsava l'orologio della dashboard (timecode in ritardo di 1–5 s)."""
@@ -108,6 +109,11 @@ class NoStoreMiddleware(BaseHTTPMiddleware):
         if path.startswith("/api/") or (path.startswith("/regia/")
                                         and (path.endswith("/") or path.endswith(".html"))):
             response.headers["Cache-Control"] = "no-store"
+        elif path.startswith("/operator/") and (path.endswith("/") or path.endswith((".html", ".js"))):
+            # App operatore: la WebView dell'app Android, senza indicazioni, riusa
+            # la pagina in cache e non vede gli aggiornamenti del server.
+            # no-cache = chiede sempre al server se è cambiata (risposta 304 se no).
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
 app.add_middleware(NoStoreMiddleware)
