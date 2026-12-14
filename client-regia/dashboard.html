@@ -74,6 +74,18 @@ body::before {
                  font-size:10px; letter-spacing:1px; padding:4px 8px; cursor:pointer; }
 .tc-fps button.on { background:var(--amber-dim); color:var(--amber); }
 .tc-btn   { padding:5px 12px; }
+.tc-lbl.armed { color:var(--red); animation:blink 1s infinite; }
+
+/* ─── RILEVATORE START AUDIO ─── */
+.det-meter { position:relative; height:12px; background:var(--border); border-radius:2px; overflow:hidden; }
+.det-fill  { position:absolute; left:0; top:0; bottom:0; width:0%; background:var(--green); transition:width .05s; }
+.det-fill.over { background:var(--amber); }
+.det-thr   { position:absolute; top:0; bottom:0; width:2px; background:var(--red); }
+.det-scale { display:flex; justify-content:space-between; font-size:9px; letter-spacing:1px; color:var(--muted); }
+.det-row   { display:grid; grid-template-columns:86px 1fr 62px; align-items:center; gap:8px; }
+.det-row input[type=range] { width:100%; accent-color:var(--amber); }
+.det-val   { font-size:11px; color:var(--text); text-align:right; }
+.det-blink { animation:blink 1s infinite; }
 .hdr-logo, .hdr-date, .hled-group, .tc-lbl { white-space:nowrap; }
 /* Barra stretta: via il sottotitolo del logo e spazi ridotti, il timecode resta intero */
 @media (max-width:1600px) {
@@ -627,6 +639,35 @@ input[type=range].sl::-webkit-slider-thumb {
 
         </div>
       </div>
+
+      <!-- START AUDIO — compare solo con un copione a tempo -->
+      <div class="sec" id="det-sec" style="display:none">
+        <div class="sec-h">START AUDIO <div class="spacer"></div><span class="tag" id="det-tag">DISARMATO</span></div>
+        <div class="sec-b" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="det-meter" title="Picco dell'ingresso audio; la linea rossa è la soglia">
+            <div class="det-fill" id="det-fill"></div>
+            <div class="det-thr" id="det-thr"></div>
+          </div>
+          <div class="det-scale"><span>-60</span><span id="det-lvl">— dB</span><span>0 dBFS</span></div>
+          <div class="det-row" title="Livello di picco che fa partire la timeline">
+            <span class="flbl" style="margin:0">SOGLIA</span>
+            <input type="range" id="det-thr-in" min="-60" max="-3" step="1" oninput="detSetting()"/>
+            <span class="det-val" id="det-thr-v">-30 dB</span>
+          </div>
+          <div class="det-row" title="Per quanto il suono deve restare sopra soglia: ignora colpi e rumori brevi">
+            <span class="flbl" style="margin:0">DURATA MIN.</span>
+            <input type="range" id="det-dur-in" min="20" max="1000" step="10" oninput="detSetting()"/>
+            <span class="det-val" id="det-dur-v">150 ms</span>
+          </div>
+          <div class="det-row" title="Millisecondi in più di cui anticipare T0 (positivo) o ritardarlo (negativo), per compensare la latenza dell'ingresso">
+            <span class="flbl" style="margin:0">CORREZIONE</span>
+            <input type="number" class="inp" id="det-corr-in" min="-2000" max="2000" step="10" oninput="detSetting()" style="padding:4px 7px;"/>
+            <span class="det-val">ms</span>
+          </div>
+          <button class="btn w a" id="det-arm" onclick="detToggleArm()" disabled>◎ ARMA</button>
+          <div class="stt-det" id="det-note">Ascolta il dispositivo scelto in DISPOSITIVO DI INPUT (sezione STT)</div>
+        </div>
+      </div>
     </div>
 
     <!-- COL 2: Copione -->
@@ -926,7 +967,7 @@ window.addEventListener('load', () => {
   buildCamGrid(); clock(); connectWS();
   loadVoices(); pollStatus(); refreshScripts();
   buildPrompterTally();
-  renderTlControls(); tcLoop();
+  detPaintCfg(); renderTlControls(); tcLoop();
   setInterval(pollStatus, 5000);
 });
 
@@ -968,7 +1009,7 @@ function onMsg(m) {
       break;
     case 'timeline_started':
       setTimeline('timeline', m, true);
-      addLog(`⏱ Timeline START (${m.source==='audio'?'segnale audio':'manuale'})`,'ok');
+      addLog(`⏱ Timeline START (${m.source==='audio'?`segnale audio, T0 anticipato di ${m.lead_ms} ms`:'manuale'})`,'ok');
       if (m.tts_cache?.warning) { addLog(`⚠ ${m.tts_cache.warning}`,'warn'); toast('Cache audio incompleta','a'); }
       pollStatus(); break;
     case 'timeline_stopped':
@@ -1143,7 +1184,8 @@ function renderTlControls() {
   const st = document.getElementById('tc-state');
   let lbl = 'STT', cls = 'tc-lbl';
   if (on) {
-    if (!tl.started)           { lbl = 'PRONTO'; }
+    if (!tl.started)           { lbl = det.state === 'armed' ? 'ARMATO' : 'PRONTO';
+                                 if (det.state === 'armed') cls += ' armed'; }
     else if (tl.stopped)       { lbl = 'FERMO';      cls += ' stop'; }
     else if (tl.paused)        { lbl = 'IN PAUSA';   cls += ' stop'; }
     else if (tl.finished)      { lbl = 'CUE FINITE'; cls += ' run'; }
@@ -1164,6 +1206,7 @@ function renderTlControls() {
   bs.title = on && tl.started ? 'Già avviata: RESET per ripartire' : 'Fissa T0 adesso e avvia la timeline';
   document.getElementById('tc-fps-25').className = tcFps === 25 ? 'on' : '';
   document.getElementById('tc-fps-50').className = tcFps === 50 ? 'on' : '';
+  renderDetector();
 }
 
 function setFps(f) {
@@ -1202,6 +1245,200 @@ async function tlStop() {
     if (!r.ok) toast(d.detail || 'STOP rifiutato', 'e');
   } catch(e) { toast('Server non raggiungibile', 'e'); }
 }
+
+/* ══ RILEVATORE DI START AUDIO (modalità Timeline) ══════════════════════
+   Ascolta lo stesso dispositivo scelto in DISPOSITIVO DI INPUT, con un proprio
+   AudioContext (indipendente dallo STT). La soglia gira in un AudioWorklet, sul
+   thread audio: non rallenta se la scheda non è in primo piano. Quando il picco
+   resta sopra soglia per la durata minima, manda START al server con l'anticipo
+   misurato (lead_ms), così T0 coincide con l'inizio reale del suono.
+═════════════════════════════════════════════════════════════════════════ */
+const DET_WORKLET = `class StartDetector extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.armed = false; this.thr = 0.0316; this.minDur = 0.15;
+    this.onset = null; this.gap = 0; this.acc = 0; this.last = 0;
+    this.port.onmessage = e => {
+      const d = e.data;
+      if (d.thr !== undefined) this.thr = d.thr;
+      if (d.minDur !== undefined) this.minDur = d.minDur;
+      if (d.armed !== undefined) { this.armed = d.armed; this.onset = null; this.gap = 0; }
+    };
+  }
+  process(inputs) {
+    const inp = inputs[0];
+    if (!inp || !inp.length) return true;
+    let peak = 0;
+    for (const ch of inp) for (let i = 0; i < ch.length; i++) { const a = ch[i] < 0 ? -ch[i] : ch[i]; if (a > peak) peak = a; }
+    if (peak > this.acc) this.acc = peak;
+    if (currentTime - this.last >= 0.05) { this.port.postMessage({ type: 'level', peak: this.acc }); this.acc = 0; this.last = currentTime; }
+    if (this.armed) {
+      const dt = inp[0].length / sampleRate;
+      if (peak >= this.thr) {
+        if (this.onset === null) this.onset = currentTime;
+        this.gap = 0;
+        if (currentTime + dt - this.onset >= this.minDur) {
+          this.armed = false;
+          this.port.postMessage({ type: 'trigger', onset: this.onset, peak });
+        }
+      } else if (this.onset !== null) {
+        this.gap += dt;                       // buchi < 30 ms non azzerano il conteggio
+        if (this.gap > 0.03) { this.onset = null; this.gap = 0; }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('start-detector', StartDetector);`;
+
+const det = { ctx: null, stream: null, node: null, devId: null, state: 'off', opening: false, lastDb: -Infinity };
+let detCfg = (() => {
+  const def = { thr: -30, dur: 150, corr: 0 };
+  try { return Object.assign(def, JSON.parse(localStorage.getItem('det_cfg') || '{}')); } catch(e) { return def; }
+})();
+
+async function detOpen() {
+  const devId = document.getElementById('stt-dev').value || 'default';
+  if (det.ctx && det.devId === devId) return true;
+  detClose();
+  try {
+    // Niente elaborazioni del browser: il controllo automatico del guadagno falserebbe la soglia
+    const a = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    if (devId !== 'default') a.deviceId = { exact: devId };
+    det.stream = await navigator.mediaDevices.getUserMedia({ audio: a });
+    det.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const url = URL.createObjectURL(new Blob([DET_WORKLET], { type: 'application/javascript' }));
+    await det.ctx.audioWorklet.addModule(url);
+    det.node = new AudioWorkletNode(det.ctx, 'start-detector');
+    const mute = det.ctx.createGain(); mute.gain.value = 0;   // tiene vivo il nodo senza suonare
+    det.ctx.createMediaStreamSource(det.stream).connect(det.node);
+    det.node.connect(mute).connect(det.ctx.destination);
+    det.node.port.onmessage = e => detOnMsg(e.data);
+    det.devId = devId;
+    detSendCfg();
+    try { await det.ctx.resume(); } catch(e) {}
+    detNote();
+    return true;
+  } catch(e) {
+    detClose();
+    document.getElementById('det-note').textContent = 'Ingresso audio non disponibile: ' + e.message;
+    addLog('Rilevatore audio: ' + e.message, 'err');
+    return false;
+  }
+}
+
+function detClose() {
+  if (det.stream) det.stream.getTracks().forEach(t => t.stop());
+  if (det.ctx) det.ctx.close().catch(() => {});
+  det.ctx = det.stream = det.node = null; det.devId = null;
+  const f = document.getElementById('det-fill'); if (f) f.style.width = '0%';
+}
+
+function detSendCfg() {
+  if (!det.node) return;
+  det.node.port.postMessage({ thr: Math.pow(10, detCfg.thr / 20), minDur: detCfg.dur / 1000,
+                              armed: det.state === 'armed' });
+}
+
+function detNote() {
+  const n = document.getElementById('det-note');
+  if (!n) return;
+  if (det.ctx && det.ctx.state === 'suspended') n.textContent = 'Ascolto in attesa: clicca un punto qualsiasi della pagina';
+  else n.textContent = 'Ascolta il dispositivo scelto in DISPOSITIVO DI INPUT (sezione STT)';
+}
+
+function detOnMsg(d) {
+  if (d.type === 'level') {
+    const db = d.peak > 0 ? 20 * Math.log10(d.peak) : -Infinity;
+    det.lastDb = db;
+    const pct = Math.max(0, Math.min(100, (db + 60) / 60 * 100));
+    const f = document.getElementById('det-fill');
+    if (f) { f.style.width = pct + '%'; f.className = 'det-fill' + (db >= detCfg.thr ? ' over' : ''); }
+    const l = document.getElementById('det-lvl');
+    if (l) l.textContent = isFinite(db) ? `${db.toFixed(0)} dB` : '— dB';
+  } else if (d.type === 'trigger') {
+    if (det.state !== 'armed') return;
+    det.state = 'fired';
+    // Anticipo = tempo dall'inizio del suono a ora + metà del tempo di andata/ritorno col server + correzione
+    const lead = Math.max(0, (det.ctx.currentTime - d.onset) * 1000
+                            + (clockSync ? clockSync.rtt * 500 : 0) + Number(detCfg.corr || 0));
+    detStartTimeline(lead, d.peak);
+    renderTlControls();
+  }
+}
+
+async function detStartTimeline(lead, peak) {
+  const db = peak > 0 ? (20 * Math.log10(peak)).toFixed(0) : '?';
+  try {
+    const r = await fetch(`${S}/api/timeline/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source: 'audio', lead_ms: Math.round(lead) }) });
+    const res = await r.json();
+    if (r.ok) addLog(`🎚 Start audio: picco ${db} dB, T0 anticipato di ${Math.round(lead)} ms`, 'ok');
+    else addLog(`🎚 Start audio rifiutato: ${res.detail || r.status}`, 'warn');
+  } catch(e) { addLog('🎚 Start audio: server non raggiungibile', 'err'); }
+}
+
+async function detToggleArm() {
+  if (det.state === 'armed') { detDisarm(true); renderTlControls(); return; }
+  if (!(tlMode === 'timeline' && tl && !tl.started)) return;
+  if (!(await detOpen())) return;
+  try { await det.ctx.resume(); } catch(e) {}
+  det.state = 'armed';
+  detSendCfg(); detNote();
+  addLog(`🎚 Rilevatore ARMATO: soglia ${detCfg.thr} dB, durata minima ${detCfg.dur} ms`, 'warn');
+  renderTlControls();
+}
+
+function detDisarm(log) {
+  det.state = 'off';
+  detSendCfg();
+  if (log) addLog('🎚 Rilevatore disarmato', '');
+}
+
+function detSetting() {
+  detCfg.thr  = Number(document.getElementById('det-thr-in').value);
+  detCfg.dur  = Number(document.getElementById('det-dur-in').value);
+  detCfg.corr = Number(document.getElementById('det-corr-in').value) || 0;
+  try { localStorage.setItem('det_cfg', JSON.stringify(detCfg)); } catch(e) {}
+  detSendCfg(); detPaintCfg();
+}
+
+function detPaintCfg() {
+  document.getElementById('det-thr-in').value = detCfg.thr;
+  document.getElementById('det-dur-in').value = detCfg.dur;
+  if (document.activeElement !== document.getElementById('det-corr-in'))
+    document.getElementById('det-corr-in').value = detCfg.corr;
+  document.getElementById('det-thr-v').textContent = `${detCfg.thr} dB`;
+  document.getElementById('det-dur-v').textContent = `${detCfg.dur} ms`;
+  document.getElementById('det-thr').style.left = `calc(${(detCfg.thr + 60) / 60 * 100}% - 1px)`;
+}
+
+function renderDetector() {
+  const sec = document.getElementById('det-sec');
+  if (!sec) return;
+  const on = tlMode === 'timeline' && !!tl;
+  sec.style.display = on ? '' : 'none';
+  if (!on) { if (det.ctx) detClose(); det.state = 'off'; return; }
+  if (!det.ctx && !det.opening) { det.opening = true; detOpen().finally(() => { det.opening = false; }); }
+  const ready = !tl.started;
+  if (!ready && det.state === 'armed') detDisarm(false);   // partita in altro modo: non serve più
+  if (ready && det.state === 'fired') det.state = 'off';    // dopo un RESET si riarma a mano
+  const tag = document.getElementById('det-tag'), btn = document.getElementById('det-arm');
+  if (!ready)                      { tag.textContent = tl.started ? 'PARTITO' : 'DISARMATO'; tag.className = 'tag green'; }
+  else if (det.state === 'armed')  { tag.textContent = 'ARMATO';    tag.className = 'tag red det-blink'; }
+  else                             { tag.textContent = 'DISARMATO'; tag.className = 'tag'; }
+  btn.disabled = !ready;
+  btn.textContent = det.state === 'armed' && ready ? '✕ DISARMA' : '◎ ARMA';
+  btn.className = 'btn w ' + (det.state === 'armed' && ready ? 'r' : 'a');
+  btn.title = ready ? 'Quando il suono supera la soglia per la durata minima, la timeline parte da sola'
+                    : 'La timeline è già partita: RESET per riarmare';
+}
+
+// Riattiva l'ascolto se il browser l'aveva sospeso in attesa di un clic
+document.addEventListener('click', () => {
+  if (det.ctx && det.ctx.state === 'suspended') det.ctx.resume().then(detNote).catch(() => {});
+}, true);
+
 
 function updateUI() {
   led('sc', status.script_loaded?'on':'off', 'COPIONE');
@@ -1613,6 +1850,7 @@ async function sttEnumDevices() {
 
 function sttDeviceChange() {
   sttUpdateCli();
+  if (det.ctx) detOpen();   // il rilevatore segue il dispositivo scelto
   // Avvia VU meter automaticamente quando si seleziona un dispositivo
   sttStartVu();
 }

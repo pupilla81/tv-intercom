@@ -872,28 +872,34 @@ async def api_reset():
 # Timeline — start manuale, stop, stato
 # ---------------------------------------------------------------------------
 class TimelineStartRequest(BaseModel):
-    source: str = "manual"   # "manual" (pulsante) | in futuro "audio" (rilevatore)
+    source: str = "manual"   # "manual" (pulsante) | "audio" (rilevatore a soglia in dashboard)
+    # Millisecondi trascorsi tra l'inizio reale del suono e l'invio della richiesta
+    # (durata minima sopra soglia + rete + correzione manuale): T0 viene anticipato
+    lead_ms: float = 0.0
+
+LEAD_MS_MAX = 10000.0
 
 @app.post("/api/timeline/start")
 async def api_timeline_start(req: Optional[TimelineStartRequest] = None):
     """Fissa T0 adesso e avvia la timeline. Avvisa se la cache audio è incompleta,
     senza bloccare."""
     source = req.source if req else "manual"
+    lead_ms = min(max(req.lead_ms if req else 0.0, 0.0), LEAD_MS_MAX)
     if not state.script_loaded or state.mode != "timeline" or not state.timeline:
         raise HTTPException(status_code=400,
                             detail="Il copione caricato non è in modalità Timeline")
     try:
-        state.timeline.start()
+        state.timeline.start(lead=lead_ms / 1000)
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))
     cache = _tts_cache_info(state.all_cues)
     st = state.timeline.status()
-    log.info(f"⏱ Timeline avviata (source={source})")
+    log.info(f"⏱ Timeline avviata (source={source}, anticipo {lead_ms:.0f}ms)")
     if cache.get("warning"):
         log.warning(f"  ⚠ {cache['warning']}")
     await notify_directors({"type": "timeline_started", "source": source,
-                            **st, "tts_cache": cache})
-    return {"ok": True, "source": source, **st, "tts_cache": cache}
+                            "lead_ms": round(lead_ms), **st, "tts_cache": cache})
+    return {"ok": True, "source": source, "lead_ms": round(lead_ms), **st, "tts_cache": cache}
 
 @app.post("/api/timeline/stop")
 async def api_timeline_stop():
@@ -1380,8 +1386,9 @@ async def ws_director(websocket: WebSocket):
                     await api_reset()
                 elif msg.get("type") == "timeline_start":
                     log.debug("  Regia WS → timeline_start")
-                    await api_timeline_start(
-                        TimelineStartRequest(source=msg.get("source", "manual")))
+                    await api_timeline_start(TimelineStartRequest(
+                        source=msg.get("source", "manual"),
+                        lead_ms=msg.get("lead_ms", 0.0)))
                 elif msg.get("type") == "timeline_stop":
                     log.debug("  Regia WS → timeline_stop")
                     await api_timeline_stop()

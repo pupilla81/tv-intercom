@@ -123,21 +123,24 @@ class TimelineEngine:
     # ------------------------------------------------------------------
     # Comandi
     # ------------------------------------------------------------------
-    def start(self) -> None:
-        """Fissa T0 adesso e avvia l'orologio. Richiede un loop asyncio attivo."""
+    def start(self, lead: float = 0.0) -> None:
+        """Fissa T0 e avvia l'orologio. Richiede un loop asyncio attivo.
+        `lead` = secondi trascorsi tra l'evento reale di start e questa chiamata
+        (es. rilevamento audio + rete): T0 viene anticipato di tanto."""
         if self.running:
             raise RuntimeError("Timeline già in corso")
         if self.started:
             raise RuntimeError("Timeline già avviata: fai reset prima di ripartire")
         if not self.cues:
             raise RuntimeError("Nessuna cue a tempo nel copione")
-        self._t0 = self._clock()
+        lead = max(0.0, float(lead))
+        self._t0 = self._clock() - lead
         self._stopped_at = None
         self._paused_at = None
-        self._started_at = time.time()
+        self._started_at = time.time() - lead
         self.finished = False
         self._task = asyncio.get_running_loop().create_task(self._run())
-        log.info(f"⏱ Timeline START | {len(self.cues)} cue | "
+        log.info(f"⏱ Timeline START | anticipo {lead * 1000:.0f}ms | {len(self.cues)} cue | "
                  f"ultima a {format_seconds(self.cues[-1].trigger.at_seconds)}")
 
     def pause(self) -> None:

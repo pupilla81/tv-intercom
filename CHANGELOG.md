@@ -24,6 +24,13 @@
   - alla ripresa T0 avanza della durata della pausa: timecode e cue riprendono dal punto esatto
   - `POST /api/timeline/pause` e `/api/timeline/resume`, comandi `timeline_pause` / `timeline_resume` via `/ws/director`, eventi `timeline_paused` / `timeline_resumed`
   - STOP resta definitivo e funziona anche durante una pausa
+- **Start da segnale audio (rilevatore a soglia)**, pannello START AUDIO in Home, visibile solo con un copione a tempo:
+  - ascolta il dispositivo scelto in DISPOSITIVO DI INPUT, con un proprio `AudioContext` e senza le elaborazioni del browser (niente controllo automatico del guadagno)
+  - soglia in dBFS e durata minima sopra soglia (ignora clic e colpi brevi; buchi sotto i 30 ms non azzerano il conteggio); la logica gira in un `AudioWorklet`, sul thread audio
+  - ARMA / DISARMA: armabile solo con la timeline PRONTA; dopo lo start si disarma da solo, dopo un RESET va riarmato a mano; lo stato ARMATO compare anche nella barra in alto
+  - T0 coincide con l'inizio reale del suono: il browser manda `lead_ms` (tempo dall'inizio del suono + metà del tempo di rete + correzione manuale) e il server anticipa T0 di tanto
+  - impostazioni ricordate dal browser
+- `POST /api/timeline/start` accetta `lead_ms` (0–10000); l'evento `timeline_started` lo riporta
 - Intestazione della dashboard: niente più testi a capo su schermi stretti (sotto i 1600 px si nasconde "// CONTROL ROOM")
 
 ### Modificato
