@@ -901,9 +901,37 @@ async def api_timeline_stop():
     if not state.timeline:
         raise HTTPException(status_code=400,
                             detail="Il copione caricato non è in modalità Timeline")
-    was_running = state.timeline.running or state.timeline.clock_running
+    was_running = state.timeline.running or state.timeline.clock_running or state.timeline.paused
     await _stop_timeline("manual")
     return {"ok": True, "was_running": was_running, **state.timeline.status()}
+
+@app.post("/api/timeline/pause")
+async def api_timeline_pause():
+    """Mette in pausa: timecode fermo, nessuna cue a tempo. Si riprende con /resume."""
+    if not state.timeline:
+        raise HTTPException(status_code=400,
+                            detail="Il copione caricato non è in modalità Timeline")
+    try:
+        state.timeline.pause()
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    st = state.timeline.status()
+    await notify_directors({"type": "timeline_paused", **st})
+    return {"ok": True, **st}
+
+@app.post("/api/timeline/resume")
+async def api_timeline_resume():
+    """Riprende dopo una pausa, dal punto esatto in cui si era fermata."""
+    if not state.timeline:
+        raise HTTPException(status_code=400,
+                            detail="Il copione caricato non è in modalità Timeline")
+    try:
+        pause_len = state.timeline.resume()
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    st = state.timeline.status()
+    await notify_directors({"type": "timeline_resumed", "pause_seconds": round(pause_len, 1), **st})
+    return {"ok": True, "pause_seconds": round(pause_len, 1), **st}
 
 @app.get("/api/timeline/status")
 async def api_timeline_status():
@@ -1357,6 +1385,12 @@ async def ws_director(websocket: WebSocket):
                 elif msg.get("type") == "timeline_stop":
                     log.debug("  Regia WS → timeline_stop")
                     await api_timeline_stop()
+                elif msg.get("type") == "timeline_pause":
+                    log.debug("  Regia WS → timeline_pause")
+                    await api_timeline_pause()
+                elif msg.get("type") == "timeline_resume":
+                    log.debug("  Regia WS → timeline_resume")
+                    await api_timeline_resume()
                 else:
                     log.debug(f"  Regia WS msg: {msg.get('type')}")
             except HTTPException as e:

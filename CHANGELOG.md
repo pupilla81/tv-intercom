@@ -19,6 +19,12 @@
   - stati PRONTO / IN CORSO / CUE FINITE / FERMO; START solo da PRONTO, STOP con conferma
   - dopo l'ultima cue il timecode continua (lo show prosegue); allo STOP si congela, anche dopo un ricaricamento della pagina
   - `TimelineEngine`: campo `clock_running` e tempo congelato allo stop; `/api/timeline/stop` ferma anche l'orologio dopo l'ultima cue
+- **PAUSA / RIPRENDI** della timeline, accanto a START e STOP:
+  - in pausa il timecode si ferma (lampeggia) e nessuna cue a tempo parte; le cue manuali restano scattabili
+  - alla ripresa T0 avanza della durata della pausa: timecode e cue riprendono dal punto esatto
+  - `POST /api/timeline/pause` e `/api/timeline/resume`, comandi `timeline_pause` / `timeline_resume` via `/ws/director`, eventi `timeline_paused` / `timeline_resumed`
+  - STOP resta definitivo e funziona anche durante una pausa
+- Intestazione della dashboard: niente più testi a capo su schermi stretti (sotto i 1600 px si nasconde "// CONTROL ROOM")
 
 ### Modificato
 - Il copione viene validato **prima** di resettare lo show caricato e, per l'upload, prima di scriverlo su disco

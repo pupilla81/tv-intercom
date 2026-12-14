@@ -68,11 +68,24 @@ body::before {
 .tc-val.ready { color:var(--text); }
 .tc-val.run   { color:var(--green); text-shadow:0 0 8px rgba(0,232,122,0.35); }
 .tc-val.stop  { color:var(--amber); }
+.tc-val.pause { color:var(--amber); animation:blink 1s infinite; }
 .tc-fps   { display:flex; border:1px solid var(--border2); border-radius:2px; overflow:hidden; }
 .tc-fps button { background:transparent; border:none; color:var(--muted); font-family:var(--mono);
                  font-size:10px; letter-spacing:1px; padding:4px 8px; cursor:pointer; }
 .tc-fps button.on { background:var(--amber-dim); color:var(--amber); }
 .tc-btn   { padding:5px 12px; }
+.hdr-logo, .hdr-date, .hled-group, .tc-lbl { white-space:nowrap; }
+/* Barra stretta: via il sottotitolo del logo e spazi ridotti, il timecode resta intero */
+@media (max-width:1600px) {
+  .hdr-logo span { display:none; }
+  .hdr-logo { margin-right:12px; letter-spacing:3px; }
+  .hdr .vsep { margin:0 10px; }
+}
+@media (max-width:1300px) {
+  .tc-lbl { min-width:0; }
+  .tc-val { font-size:20px; min-width:150px; }
+  .tc-btn { padding:5px 8px; }
+}
 .hdr-clock { font-size:18px; letter-spacing:3px; color:var(--amber); }
 .hdr-date  { font-size:10px; letter-spacing:2px; color:var(--muted); text-align:right; }
 
@@ -489,6 +502,7 @@ input[type=range].sl::-webkit-slider-thumb {
       <button id="tc-fps-50" onclick="setFps(50)">50</button>
     </div>
     <button class="btn g tc-btn" id="tl-start" onclick="tlStart()" style="display:none" disabled>▶ START</button>
+    <button class="btn a tc-btn" id="tl-pause" onclick="tlPause()" style="display:none" disabled>❚❚ PAUSA</button>
     <button class="btn r tc-btn" id="tl-stop"  onclick="tlStop()"  style="display:none" disabled>■ STOP</button>
   </div>
   <div class="hdr-space"></div>
@@ -961,6 +975,13 @@ function onMsg(m) {
       setTimeline('timeline', m, true);
       if (m.reason === 'manual') addLog(`⏱ Timeline STOP a ${fmtTC(m.elapsed||0, tcFps)}`,'warn');
       pollStatus(); break;
+    case 'timeline_paused':
+      setTimeline('timeline', m, true);
+      addLog(`⏱ Timeline in PAUSA a ${fmtTC(m.elapsed||0, tcFps)}`,'warn'); break;
+    case 'timeline_resumed':
+      setTimeline('timeline', m, true);
+      addLog(`⏱ Timeline RIPRESA a ${fmtTC(m.elapsed||0, tcFps)} (pausa di ${m.pause_seconds}s)`,'ok');
+      pollStatus(); break;
     case 'timeline_finished':
       setTimeline('timeline', m, true);
       addLog('⏱ Tutte le cue a tempo sono uscite (il timecode continua)','ok'); break;
@@ -1110,7 +1131,7 @@ function tcLoop() {
   let txt = '--:--:--:--', cls = 'tc-val';
   if (tlMode === 'timeline' && tl) {
     txt = fmtTC(tlElapsed(), tcFps);
-    cls = 'tc-val ' + (!tl.started ? 'ready' : tl.clock_running ? 'run' : 'stop');
+    cls = 'tc-val ' + (!tl.started ? 'ready' : tl.paused ? 'pause' : tl.clock_running ? 'run' : 'stop');
   }
   if (txt !== tcLast) { el.textContent = txt; tcLast = txt; }
   if (el.className !== cls) el.className = cls;
@@ -1123,15 +1144,23 @@ function renderTlControls() {
   let lbl = 'STT', cls = 'tc-lbl';
   if (on) {
     if (!tl.started)           { lbl = 'PRONTO'; }
-    else if (!tl.clock_running){ lbl = 'FERMO';      cls += ' stop'; }
+    else if (tl.stopped)       { lbl = 'FERMO';      cls += ' stop'; }
+    else if (tl.paused)        { lbl = 'IN PAUSA';   cls += ' stop'; }
     else if (tl.finished)      { lbl = 'CUE FINITE'; cls += ' run'; }
     else                       { lbl = 'IN CORSO';   cls += ' run'; }
   }
   st.textContent = lbl; st.className = cls;
-  const bs = document.getElementById('tl-start'), bp = document.getElementById('tl-stop');
-  bs.style.display = bp.style.display = on ? '' : 'none';
+  const bs = document.getElementById('tl-start'), bp = document.getElementById('tl-stop'),
+        bz = document.getElementById('tl-pause');
+  bs.style.display = bp.style.display = bz.style.display = on ? '' : 'none';
+  const live = on && tl.started && !tl.stopped;   // partita e non fermata (anche in pausa)
   bs.disabled = !(on && !tl.started);
-  bp.disabled = !(on && tl.clock_running);
+  bp.disabled = !live;
+  bz.disabled = !live;
+  bz.textContent = on && tl.paused ? '▶ RIPRENDI' : '❚❚ PAUSA';
+  bz.className = on && tl.paused ? 'btn g tc-btn' : 'btn a tc-btn';
+  bz.title = on && tl.paused ? 'Riprende dal punto esatto in cui si era fermata'
+                             : 'Ferma timecode e cue a tempo, si può riprendere';
   bs.title = on && tl.started ? 'Già avviata: RESET per ripartire' : 'Fissa T0 adesso e avvia la timeline';
   document.getElementById('tc-fps-25').className = tcFps === 25 ? 'on' : '';
   document.getElementById('tc-fps-50').className = tcFps === 50 ? 'on' : '';
@@ -1150,6 +1179,17 @@ async function tlStart() {
       headers:{'Content-Type':'application/json'}, body: JSON.stringify({source:'manual'}) });
     const d = await r.json();
     if (!r.ok) { toast(d.detail || 'START rifiutato', 'e'); addLog(`⏱ START rifiutato: ${d.detail || r.status}`, 'err'); }
+  } catch(e) { toast('Server non raggiungibile', 'e'); }
+  renderTlControls();
+}
+
+async function tlPause() {
+  const resume = !!(tl && tl.paused);
+  document.getElementById('tl-pause').disabled = true;
+  try {
+    const r = await fetch(`${S}/api/timeline/${resume ? 'resume' : 'pause'}`, { method:'POST' });
+    const d = await r.json();
+    if (!r.ok) toast(d.detail || (resume ? 'Ripresa rifiutata' : 'Pausa rifiutata'), 'e');
   } catch(e) { toast('Server non raggiungibile', 'e'); }
   renderTlControls();
 }
