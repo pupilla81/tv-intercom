@@ -156,6 +156,38 @@ body {
   display:none; /* visibile solo se disconnesso */
 }
 .reconn-btn:active { color:var(--accent); }
+
+/* ─── TALLY FLOOD ─── */
+body { transition: background 0.15s; }
+body[data-tally="program"]   { background: #D51F1F; }
+body[data-tally="preview"]   { background: #00A84E; }
+body[data-tally="off"]       { background: var(--bg); }
+body[data-tally="unassigned"]{ background: #14181c; }
+body[data-tally="stale"]     { background: #1c1414; }
+
+.tally-word { font-size:14px; letter-spacing:5px; font-weight:bold; text-transform:uppercase; min-height:18px; margin-top:8px; color:var(--muted); }
+body[data-tally="program"] .tally-word,
+body[data-tally="preview"] .tally-word { color:#fff; }
+body[data-tally="stale"]   .tally-word { color:var(--red); }
+
+body[data-tally="program"] .cam-number,
+body[data-tally="preview"] .cam-number { color:#fff; }
+body[data-tally="stale"]   .cam-number { color:#ff7b7b; }
+
+/* Su flood rosso il PTT attivo (arancio) sparirebbe: anello bianco */
+body[data-tally="program"] .ptt-btn.active {
+  border-color:#fff; box-shadow:0 0 40px rgba(255,255,255,0.5);
+}
+body[data-tally="program"] .ptt-btn.active .ptt-label { color:#fff; }
+
+/* Keep screen on toggle */
+.wake-btn {
+  display:flex; align-items:center; gap:8px;
+  background:var(--surface); border:1px solid var(--border); border-radius:8px;
+  padding:8px 14px; cursor:pointer; color:var(--muted); transition:all 0.15s;
+  width:100%; max-width:340px; justify-content:center;
+}
+.wake-btn.on { border-color:var(--accent); color:var(--accent); }
 </style>
 </head>
 <body>
@@ -205,6 +237,7 @@ body {
 <div style="text-align:center;">
   <div class="cam-label">CAMERA</div>
   <div class="cam-number" id="camNum">—</div>
+  <div class="tally-word" id="tallyWord"></div>
 </div>
 
 <div class="status-bar">
@@ -215,6 +248,12 @@ body {
     <span class="reconn-btn" id="lkReconn" onclick="connectLiveKit()" title="Riconnetti voce">↻</span>
   </div>
 </div>
+
+<!-- Keep screen on toggle -->
+<button class="wake-btn on" id="wakeBtn" onclick="toggleWake()" title="Mantieni lo schermo sempre acceso durante il servizio">
+  <span style="font-size:16px">💡</span>
+  <span class="wake-txt" style="font-size:10px;letter-spacing:2px;">SCHERMO ACCESO</span>
+</button>
 
 <!-- MIC toggle button -->
 <button class="ptt-btn" id="pttBtn">
@@ -478,16 +517,67 @@ async function unlock() {
       addLog('MediaSession: ⏭ MIC OFF', '');
     });
   }
-  // Wake Lock
-  if ('wakeLock' in navigator) {
-    try { wakeLock = await navigator.wakeLock.request('screen'); } catch(e) {}
-  }
+  // Wake Lock — rispetta il toggle keep-screen-on
+  if (keepScreenOn) await requestWake();
+  updateWakeBtn();
   // Mic keepalive — tiene il mic attivo con schermo bloccato su Android
   await startMicKeepalive();
   // Connetti
   connectWS();
   connectLiveKit();
 }
+
+// ---------------------------------------------------------------------------
+// TALLY — flood di sfondo + vibrazione all'"in onda"
+// ---------------------------------------------------------------------------
+let lastTally = null;
+const TALLY_WORDS = {
+  program: 'IN ONDA', preview: 'PREVIEW', off: 'A RIPOSO',
+  unassigned: 'NON ASSEGNATA', stale: 'TALLY ASSENTE'
+};
+function applyTally(stateVal) {
+  const s = TALLY_WORDS[stateVal] ? stateVal : 'off';
+  document.body.dataset.tally = s;
+  const w = document.getElementById('tallyWord');
+  if (w) w.textContent = TALLY_WORDS[s];
+  // Vibra quando si ENTRA in onda (transizione verso program)
+  if (s === 'program' && lastTally !== 'program' && navigator.vibrate) {
+    navigator.vibrate([300, 80, 300]);
+  }
+  if (s !== lastTally) addLog(`Tally: ${TALLY_WORDS[s]}`, s === 'program' ? 'err' : s === 'preview' ? 'ok' : '');
+  lastTally = s;
+}
+
+// ---------------------------------------------------------------------------
+// KEEP SCREEN ON — toggle esplicito del Wake Lock
+// ---------------------------------------------------------------------------
+let keepScreenOn = true;  // acceso di default durante il servizio
+async function requestWake() {
+  if (!('wakeLock' in navigator)) return;
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => { wakeLock = null; });
+  } catch(e) { addLog('Wake Lock: ' + e.message, 'warn'); }
+}
+async function releaseWake() {
+  try { if (wakeLock) { await wakeLock.release(); wakeLock = null; } } catch(e) {}
+}
+function updateWakeBtn() {
+  const b = document.getElementById('wakeBtn');
+  if (!b) return;
+  b.classList.toggle('on', keepScreenOn);
+  const t = b.querySelector('.wake-txt');
+  if (t) t.textContent = keepScreenOn ? 'SCHERMO ACCESO' : 'SCHERMO NORMALE';
+}
+async function toggleWake() {
+  keepScreenOn = !keepScreenOn;
+  if (keepScreenOn) await requestWake(); else await releaseWake();
+  updateWakeBtn();
+}
+// Riacquisisce il wake lock quando la pagina torna in foreground
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && keepScreenOn && !wakeLock) requestWake();
+});
 
 // ---------------------------------------------------------------------------
 // WebSocket — istruzioni automatiche (invariato)
@@ -518,6 +608,8 @@ function connectWS() {
       } else if (msg.type === "leave_conference") {
         addLog("Conference: chiusa dalla regia", "warn");
         leaveConference();
+      } else if (msg.type === "tally") {
+        applyTally(msg.state);
       } else if (msg.type === "pong") {}
     } else if (event.data instanceof Blob) {
       lastAudioBlob = event.data;

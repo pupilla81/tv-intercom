@@ -129,6 +129,65 @@ class TTSEngine:
             log.warning(f"  TTS generazione fallita [{h}]: '{short}'")
         return audio
 
+    def cache_report(self, cues: list) -> dict:
+        """
+        Controlla, senza generare nulla e senza chiamare ElevenLabs, quante
+        istruzioni hanno già l'audio pronto. Un file audio_file presente su
+        disco conta come pronto (ha la priorità sul TTS in fase di invio).
+        Ritorna {total, ready, missing, missing_cues}.
+        """
+        audio_base = CACHE_DIR.parent.parent   # .../script-parser
+        total = ready = 0
+        missing_cues: list[str] = []
+        for cue in cues:
+            for instr in cue.instructions:
+                if getattr(instr, "audio_file", None) and (audio_base / instr.audio_file).exists():
+                    total += 1
+                    ready += 1
+                    continue
+                if not instr.text:
+                    continue
+                total += 1
+                h = self._text_hash(instr.text)
+                if h in self._cache or self._cache_path(h).exists():
+                    ready += 1
+                elif cue.cue_id not in missing_cues:
+                    missing_cues.append(cue.cue_id)
+        return {
+            "total": total,
+            "ready": ready,
+            "missing": total - ready,
+            "missing_cues": missing_cues,
+        }
+
+    def clear_for_cues(self, cues: list) -> int:
+        """
+        Cancella dalla cache (memoria e disco) gli audio TTS delle istruzioni
+        di questi cue: serve a rigenerarli dopo un cambio di voce o di parametri.
+        Gli audio degli altri copioni restano (salvo testi identici, che si
+        rigenerano alla pre-generazione). Ritorna il numero di file cancellati.
+        """
+        removed = 0
+        seen = set()
+        for cue in cues:
+            for instr in cue.instructions:
+                if not instr.text:
+                    continue
+                h = self._text_hash(instr.text)
+                if h in seen:
+                    continue
+                seen.add(h)
+                self._cache.pop(h, None)
+                f = self._cache_path(h)
+                if f.exists():
+                    try:
+                        f.unlink()
+                        removed += 1
+                    except OSError as e:
+                        log.warning(f"Cache TTS: impossibile cancellare {f.name}: {e}")
+        log.info(f"Cache TTS del copione svuotata: {removed} file cancellati")
+        return removed
+
     def pregenerate_all(self, cues: list) -> dict[str, int]:
         """
         Pre-genera tutti gli audio per tutti i cue del copione.

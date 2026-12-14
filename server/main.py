@@ -26,8 +26,10 @@ from pydantic import BaseModel
 # Aggiungi i path necessari
 sys.path.append(str(Path(__file__).parent.parent / "script-parser"))
 sys.path.append(str(Path(__file__).parent))  # per tts_engine
-from script_parser import load_script, get_auto_cues, get_manual_cues, Cue
+from script_parser import (load_script, parse_script_data, get_auto_cues, get_manual_cues,
+                           get_time_cues, script_mode, Cue)
 from cue_engine import CueEngine, FiredCue
+from timeline_engine import TimelineEngine
 from tts_engine import TTSEngine
 
 # API key ElevenLabs — impostala come variabile d'ambiente:
@@ -95,6 +97,21 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 
 app.add_middleware(RequestLoggingMiddleware)
 
+class NoStoreMiddleware(BaseHTTPMiddleware):
+    """Il browser non deve mai riusare risposte API o la pagina della regia.
+    Chrome, duplicando una scheda o tornando indietro nella cronologia, riusa
+    le risposte in memoria anche se vecchie: una /api/status di qualche secondo
+    prima falsava l'orologio della dashboard (timecode in ritardo di 1–5 s)."""
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        if path.startswith("/api/") or (path.startswith("/regia/")
+                                        and (path.endswith("/") or path.endswith(".html"))):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+app.add_middleware(NoStoreMiddleware)
+
 # ---------------------------------------------------------------------------
 # Stato globale
 # ---------------------------------------------------------------------------
@@ -105,6 +122,11 @@ class AppState:
         self.all_cues: list[Cue] = []
         self.script_lines: list[dict] = []   # blocchi testo+cue per il prompter
         self.engine: Optional[CueEngine] = None
+        # Modalità dello show: "stt" (copione, CueEngine) | "timeline" (cue a tempo)
+        self.mode: str = "stt"
+        self.timeline: Optional[TimelineEngine] = None
+        self.script_path: Optional[str] = None       # copione attivo (per il ripristino)
+        self.timeline_restored: Optional[dict] = None  # info sull'ultimo ripristino dopo un riavvio
         self.operator_connections: dict[int, WebSocket] = {}
         self.director_connections: list[WebSocket] = []
         self.last_audio: dict[int, bytes] = {}
@@ -120,8 +142,20 @@ class AppState:
         self.queue_workers: dict[int, asyncio.Task] = {}
         # Timeout connessioni — ultimo ping ricevuto per camera
         self.camera_last_ping: dict[int, float] = {}
+        # Tally — stato grezzo per input ATEM ricevuto dal driver (input -> program|preview|off)
+        self.tally_inputs: dict[int, str] = {}
+        self.tally_map: dict[int, int] = {}          # cam_id -> input ATEM
+        self.tally_stream: Optional[bool] = None     # streaming ON AIR (None = ignoto)
+        self.tally_atem_connected: bool = False      # ATEM raggiunto dal driver
+        self.tally_source_alive: bool = False        # driver connesso e dati freschi
+        self.tally_last_msg: float = 0.0             # ts ultimo messaggio dal driver
 
 CAMERA_PING_TIMEOUT = 15  # secondi senza ping → camera considerata morta
+NUM_CAMERAS = 5           # numero camere TV Intercom
+TALLY_STALE_TIMEOUT = 5   # secondi senza dati dal driver → tally "stale"
+TALLY_MAP_PATH = Path(__file__).parent / "tally_map.json"
+# Copione attivo + stato della timeline: permette di riprendere dopo un riavvio del server
+TIMELINE_STATE_PATH = Path(__file__).parent / "timeline_state.json"
 
 state = AppState()
 
@@ -146,7 +180,9 @@ async def startup():
     else:
         log.warning("ELEVENLABS_API_KEY non impostata — TTS disabilitato, solo testo")
 
-    if SCRIPT_PATH.exists():
+    if await _restore_timeline_state():
+        pass   # show a tempo ripreso dopo un riavvio
+    elif SCRIPT_PATH.exists():
         await load_script_file(str(SCRIPT_PATH))
         log.info(f"Copione caricato: {state.metadata.get('title', '?')}")
     else:
@@ -154,6 +190,11 @@ async def startup():
 
     # Avvia watchdog connessioni camera
     asyncio.create_task(_camera_watchdog())
+
+    # Tally — carica mapping persistito (o identità) e avvia watchdog staleness
+    state.tally_map = _load_tally_map()
+    log.info(f"Tally mapping: {state.tally_map}")
+    asyncio.create_task(_tally_watchdog())
 
 # ---------------------------------------------------------------------------
 # Helper: notifica la regia
@@ -206,6 +247,82 @@ async def _camera_watchdog():
                 "camera": cam_id,
                 "cameras_online": list(state.operator_connections.keys()),
             })
+
+# ---------------------------------------------------------------------------
+# Tally — mapping, stato per camera, fan-out, watchdog staleness
+# ---------------------------------------------------------------------------
+def _load_tally_map() -> dict[int, int]:
+    """Carica il mapping cam->input da file, o ritorna l'identità 1:1."""
+    try:
+        if TALLY_MAP_PATH.exists():
+            data = json.loads(TALLY_MAP_PATH.read_text(encoding="utf-8"))
+            return {int(k): int(v) for k, v in data.items()}
+    except Exception as e:
+        log.warning(f"Tally map load fallito: {e}")
+    return {i: i for i in range(1, NUM_CAMERAS + 1)}
+
+def _save_tally_map():
+    try:
+        TALLY_MAP_PATH.write_text(
+            json.dumps({str(k): v for k, v in state.tally_map.items()}, indent=2),
+            encoding="utf-8",
+        )
+    except Exception as e:
+        log.warning(f"Tally map save fallito: {e}")
+
+def _tally_source_label() -> str:
+    """Stato della sorgente tally per la regia: live | stale | absent."""
+    if state.tally_source_alive and state.tally_atem_connected:
+        return "live"
+    return "stale" if state.tally_last_msg > 0 else "absent"
+
+def _cam_tally_state(cam_id: int) -> str:
+    """Stato tally di una camera: program | preview | off | unassigned | stale.
+
+    'stale' quando non c'è feed ATEM vivo (l'operatore non deve MAI vedere un
+    falso 'off'). 'unassigned' quando la camera non ha un input mappato/presente.
+    """
+    if not state.tally_source_alive or not state.tally_atem_connected:
+        return "stale"
+    atem_input = state.tally_map.get(cam_id)
+    if atem_input is None:
+        return "unassigned"
+    return state.tally_inputs.get(atem_input, "unassigned")
+
+def _tally_snapshot_msg() -> dict:
+    """Snapshot completo per la regia/dashboard."""
+    return {
+        "type": "tally",
+        "cameras": {str(c): _cam_tally_state(c) for c in range(1, NUM_CAMERAS + 1)},
+        "stream": state.tally_stream,
+        "source": _tally_source_label(),
+        "atem_connected": state.tally_atem_connected,
+    }
+
+async def _push_tally_operator(cam_id: int):
+    ws = state.operator_connections.get(cam_id)
+    if not ws:
+        return
+    try:
+        await ws.send_text(json.dumps({"type": "tally", "state": _cam_tally_state(cam_id)}))
+    except Exception:
+        pass
+
+async def push_tally_all():
+    """Invia a ogni operatore il proprio stato e alla regia lo snapshot completo."""
+    for cam_id in list(state.operator_connections.keys()):
+        await _push_tally_operator(cam_id)
+    await notify_directors(_tally_snapshot_msg())
+
+async def _tally_watchdog():
+    """Se il driver smette di mandare dati → marca stale e avvisa gli operatori."""
+    log.info(f"🔴 Tally watchdog avviato (stale timeout={TALLY_STALE_TIMEOUT}s)")
+    while True:
+        await asyncio.sleep(2)
+        if state.tally_source_alive and (time.time() - state.tally_last_msg) > TALLY_STALE_TIMEOUT:
+            state.tally_source_alive = False
+            log.warning("🔴 Tally: nessun dato dal driver → stale")
+            await push_tally_all()
 
 # ---------------------------------------------------------------------------
 # Helper: recupera audio
@@ -363,6 +480,7 @@ def on_cue_fired(fc: FiredCue):
     asyncio.create_task(_dispatch_cue(fc))
 
 async def _dispatch_cue(fc: FiredCue):
+    _save_timeline_state()   # la cue è già segnata come uscita: lo stato va su disco subito
     t0 = time.time()
     cue_id = fc.cue.cue_id
     try:
@@ -390,6 +508,8 @@ async def _dispatch_cue(fc: FiredCue):
             "confidence": round(fc.confidence, 2),
             "cameras": [i.camera for i in fc.cue.instructions],
             "matched_text": fc.matched_text,
+            "trigger_type": fc.cue.trigger.type,
+            "at_seconds": fc.cue.trigger.at_seconds,
         })
     except Exception as e:
         log.error(f"  ❌ notify_directors per {cue_id} fallita: {e}", exc_info=True)
@@ -398,6 +518,96 @@ async def _dispatch_cue(fc: FiredCue):
 # REST API
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Timeline — helper
+# ---------------------------------------------------------------------------
+def on_timeline_finished():
+    """Callback TimelineEngine: tutte le cue a tempo sono uscite."""
+    if state.timeline:
+        _save_timeline_state()
+        asyncio.create_task(notify_directors({
+            "type": "timeline_finished", **state.timeline.status()
+        }))
+
+async def _stop_timeline(reason: str):
+    """Ferma il timeline (se in corso) e avvisa la regia."""
+    stopped = bool(state.timeline and state.timeline.stop())
+    if stopped:
+        _save_timeline_state()
+        await notify_directors({
+            "type": "timeline_stopped", "reason": reason, **state.timeline.status()
+        })
+
+def _save_timeline_state():
+    """Scrive su disco copione attivo e stato della timeline. Fuori dalla
+    modalità timeline il file viene tolto. Scrittura atomica (tmp + rename)."""
+    try:
+        if state.mode != "timeline" or not state.timeline or not state.script_path:
+            if TIMELINE_STATE_PATH.exists():
+                TIMELINE_STATE_PATH.unlink()
+            return
+        data = {"script_path": state.script_path, "saved_at": time.time(),
+                "timeline": state.timeline.snapshot()}
+        tmp = TIMELINE_STATE_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        tmp.replace(TIMELINE_STATE_PATH)
+    except Exception as e:
+        log.warning(f"Salvataggio stato timeline fallito: {e}")
+
+async def _restore_timeline_state() -> bool:
+    """All'avvio: se c'era uno show a tempo, ricarica il copione e riprende la
+    timeline dal punto giusto. Ritorna True se ha ripristinato."""
+    if not TIMELINE_STATE_PATH.exists():
+        return False
+    try:
+        data = json.loads(TIMELINE_STATE_PATH.read_text(encoding="utf-8"))
+        path = data.get("script_path")
+        if not path or not Path(path).exists():
+            log.warning(f"Ripristino timeline: copione non trovato ({path})")
+            return False
+        down = max(0.0, time.time() - float(data.get("saved_at") or time.time()))
+        await load_script_file(path)          # riscrive il file: data è già in memoria
+        if not state.timeline:
+            return False
+        missed = state.timeline.restore(data.get("timeline") or {})
+        state.cues_fired_count = sum(1 for c in state.all_cues if c.fired)
+        state.timeline_restored = {"missed": missed, "at": time.time()}
+        _save_timeline_state()
+        log.info(f"♻ Show a tempo ripreso dopo il riavvio: '{state.metadata.get('title', '?')}' | "
+                 f"ultimo salvataggio {down:.0f}s fa | cue saltate: {', '.join(missed) or 'nessuna'}")
+        return True
+    except Exception as e:
+        log.error(f"Ripristino timeline fallito: {e}", exc_info=True)
+        return False
+
+def _tts_cache_info(cues: list[Cue]) -> dict:
+    """Stato della cache audio per le cue dello show. Solo lettura: la
+    pre-generazione resta manuale (/api/tts/pregenerate)."""
+    if not state.tts:
+        return {
+            "tts": "disabled",
+            "warning": "TTS disabilitato: le cue usciranno solo come testo "
+                       "(salvo quelle con file audio)",
+        }
+    rep = state.tts.cache_report(cues)
+    info = {"tts": "enabled", **rep, "warning": None}
+    if rep["total"] and rep["ready"] == 0:
+        info["warning"] = ("Cache audio vuota: lancia la pre-generazione TTS, altrimenti "
+                           "ogni cue verrà generata al momento, con ritardo")
+    elif rep["missing"]:
+        info["warning"] = (f"Audio mancante per {rep['missing']} istruzioni su {rep['total']} "
+                           f"({len(rep['missing_cues'])} cue): lancia la pre-generazione TTS, "
+                           f"altrimenti verranno generate al momento, con ritardo")
+    return info
+
+def _cue_counts(cues: list[Cue]) -> dict:
+    return {
+        "cues_total": len(cues),
+        "cues_auto": len(get_auto_cues(cues)),
+        "cues_manual": len(get_manual_cues(cues)),
+        "cues_time": len(get_time_cues(cues)),
+    }
+
 class LoadScriptRequest(BaseModel):
     path: str
 
@@ -405,7 +615,13 @@ async def load_script_file(path: str):
     log.info(f"📄 Caricamento copione: {path}")
     t0 = time.time()
 
+    # --- Parse e validazione PRIMA del reset: un file non valido
+    #     (es. copione misto) non deve distruggere lo show caricato ---
+    meta, cues = load_script(path)
+
     # --- Reset pulito dello stato precedente ---
+    # Il timeline va fermato per primo, altrimenti continuerebbe a scattare
+    await _stop_timeline("script_loaded")
     old_title = state.metadata.get("title", "")
     if state.script_loaded:
         log.info(f"  Reset stato precedente: '{old_title}'")
@@ -426,14 +642,23 @@ async def load_script_file(path: str):
     if flushed:
         log.info(f"  Code svuotate: {flushed} item residui")
 
-    # --- Carica nuovo copione (parser unificato: entrambi i formati) ---
-    meta, cues = load_script(path)
+    # --- Attiva nuovo copione (parser unificato: entrambi i formati) ---
+    state.script_path = str(Path(path).resolve())
+    state.timeline_restored = None
     state.metadata = meta
     state.all_cues = cues
     state.script_loaded = True
     auto = get_auto_cues(cues)
     manual = get_manual_cues(cues)
+    timed = get_time_cues(cues)
+    state.mode = script_mode(cues)
+    # CueEngine sempre presente (in modalità timeline ha zero cue): fire/skip/reset
+    # continuano a funzionare senza casi speciali
     state.engine = CueEngine(auto, on_cue_fired=on_cue_fired)
+    state.timeline = (
+        TimelineEngine(cues, on_cue_fired=on_cue_fired, on_finished=on_timeline_finished)
+        if state.mode == "timeline" else None
+    )
 
     # Carica script_lines per il prompter (se presenti nel JSON)
     try:
@@ -444,10 +669,17 @@ async def load_script_file(path: str):
 
     elapsed = (time.time() - t0) * 1000
     log.info(f"  Copione: '{meta.get('title','?')}' | "
-             f"{len(cues)} cue totali ({len(auto)} auto, {len(manual)} manuali) | "
+             f"modalità {state.mode} | "
+             f"{len(cues)} cue totali ({len(auto)} auto, {len(manual)} manuali, "
+             f"{len(timed)} a tempo) | "
              f"script_lines: {len(state.script_lines)} | {elapsed:.0f}ms")
+    if state.mode == "timeline":
+        cache = _tts_cache_info(cues)
+        if cache.get("warning"):
+            log.warning(f"  ⚠ {cache['warning']}")
     # TTS pre-generazione NON automatica — usa /api/tts/pregenerate dalla dashboard
 
+    _save_timeline_state()   # nuovo show a tempo: salva; copione STT: toglie il file
     return meta, cues
 
 @app.post("/api/script/load")
@@ -455,7 +687,8 @@ async def api_load_script(req: LoadScriptRequest):
     try:
         meta, cues = await load_script_file(req.path)
         await notify_directors({"type": "script_loaded", "metadata": meta})
-        return {"ok": True, "title": meta["title"], "total_cues": len(cues)}
+        return {"ok": True, "title": meta["title"], "total_cues": len(cues),
+                "mode": state.mode}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -506,7 +739,12 @@ async def api_script_file_delete(name: str):
             state.metadata      = {}
             state.all_cues      = []
             state.script_lines  = []
+            await _stop_timeline("script_cleared")
             state.engine        = None
+            state.timeline      = None
+            state.script_path   = None
+            state.mode          = "stt"
+            _save_timeline_state()   # toglie il file di ripristino
             await notify_directors({"type": "script_cleared"})
     return {"ok": True, "deleted": name}
 
@@ -517,6 +755,8 @@ async def api_script_upload_file(file: UploadFile = File(...)):
     try:
         content = await file.read()
         script = json.loads(content)
+        # Valida prima di scrivere: un file non valido non sovrascrive quello in libreria
+        parse_script_data(script)
 
         # Salva il file
         script_dir = Path(__file__).parent.parent / "script-parser"
@@ -529,35 +769,36 @@ async def api_script_upload_file(file: UploadFile = File(...)):
         # Carica con il parser unificato (gestisce entrambi i formati)
         meta, cues = await load_script_file(str(script_path))
 
-        auto   = get_auto_cues(state.all_cues)
-        manual = get_manual_cues(state.all_cues)
-
-        await notify_directors({"type": "script_loaded", "metadata": state.metadata})
+        await notify_directors({"type": "script_loaded", "metadata": state.metadata,
+                                "mode": state.mode})
         return {
             "ok": True,
             "title": state.metadata.get("title", ""),
-            "cues_total": len(state.all_cues),
-            "cues_auto": len(auto),
-            "cues_manual": len(manual),
+            "mode": state.mode,
+            **_cue_counts(state.all_cues),
         }
     except json.JSONDecodeError:
         raise HTTPException(status_code=400, detail="File non valido — deve essere un JSON")
+    except ValueError as e:
+        # Copione non valido (es. misto line+time): niente traceback
+        log.warning(f"  Upload rifiutato: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         log.exception("Errore upload script")
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.get("/api/status")
 async def api_status():
-    auto = get_auto_cues(state.all_cues) if state.script_loaded else []
-    manual = get_manual_cues(state.all_cues) if state.script_loaded else []
+    cues = state.all_cues if state.script_loaded else []
     return {
         "script_loaded": state.script_loaded,
         "title": state.metadata.get("title", ""),
+        "mode": state.mode,
         "cameras_connected": list(state.operator_connections.keys()),
-        "cues_total": len(state.all_cues),
-        "cues_auto": len(auto),
-        "cues_manual": len(manual),
+        **_cue_counts(cues),
         "cues_fired": state.cues_fired_count,
+        "timeline": state.timeline.status() if state.timeline else None,
+        "tts_cache": _tts_cache_info(cues) if state.mode == "timeline" else None,
         "engine_pointer": state.engine.pointer if state.engine else 0,
         "uptime_seconds": int(time.time() - state.start_time),
         "stt_active": state.stt_active,
@@ -580,6 +821,7 @@ async def api_cues():
             "scene_id": c.scene_id,
             "type": c.trigger.type,
             "trigger_text": c.trigger.text,
+            "at_seconds": c.trigger.at_seconds,
             "cameras": [i.camera for i in c.instructions],
             "fired": c.fired,
         }
@@ -603,6 +845,7 @@ async def api_script_lines():
                     "cue_id": cue_id,
                     "cue_type": cue.trigger.type,
                     "trigger_text": cue.trigger.text,
+                    "at_seconds": cue.trigger.at_seconds,
                     "cameras": [i.camera for i in cue.instructions],
                     "instructions": [{"camera": i.camera, "text": i.text} for i in cue.instructions],
                     "fired": cue.fired,
@@ -631,8 +874,10 @@ async def api_fire_cue(req: FireCueRequest):
     target.fired = True
     fc = FiredCue(cue=target, matched_text="[MANUALE]", confidence=1.0)
     state.cues_fired_count += 1
-    if target.trigger.type == "line":
-        state.engine.pointer = max(state.engine.pointer, state.all_cues.index(target) + 1)
+    if target.trigger.type == "line" and target in state.engine.cues:
+        # Il puntatore conta nella lista del CueEngine (solo cue "line"), non in all_cues
+        eng_idx = state.engine.cues.index(target)
+        state.engine.pointer = max(state.engine.pointer, eng_idx + 1)
     await _dispatch_cue(fc)
     return {"ok": True, "cue_id": req.cue_id}
 
@@ -657,11 +902,18 @@ async def api_skip_cue(req: FireCueRequest):
         "cameras": [i.camera for i in target.instructions],
     })
     log.info(f"⏭ CUE SKIP: {req.cue_id}")
+    _save_timeline_state()
     return {"ok": True, "cue_id": req.cue_id, "skipped": True}
 
 @app.post("/api/engine/reset")
 async def api_reset():
     log.info("🔄 Engine RESET richiesto")
+    if state.timeline:
+        # Ferma l'orologio, azzera T0 e riarma le cue a tempo
+        was_running = state.timeline.running or state.timeline.clock_running
+        state.timeline.reset()
+        _save_timeline_state()
+        log.info(f"  Timeline reset (era {'in corso' if was_running else 'fermo'})")
     if state.engine:
         old_pointer = state.engine.pointer
         old_fired = state.cues_fired_count
@@ -684,8 +936,92 @@ async def api_reset():
                  f"fired {old_fired}→0 | code svuotate: {flushed} item")
     else:
         log.warning("  Reset richiesto ma engine non inizializzato")
-    await notify_directors({"type": "engine_reset"})
+    await notify_directors({
+        "type": "engine_reset",
+        "timeline": state.timeline.status() if state.timeline else None,
+    })
     return {"ok": True}
+
+# ---------------------------------------------------------------------------
+# Timeline — start manuale, stop, stato
+# ---------------------------------------------------------------------------
+class TimelineStartRequest(BaseModel):
+    source: str = "manual"   # "manual" (pulsante) | "audio" (rilevatore a soglia in dashboard)
+    # Millisecondi trascorsi tra l'inizio reale del suono e l'invio della richiesta
+    # (durata minima sopra soglia + rete + correzione manuale): T0 viene anticipato
+    lead_ms: float = 0.0
+
+LEAD_MS_MAX = 10000.0
+
+@app.post("/api/timeline/start")
+async def api_timeline_start(req: Optional[TimelineStartRequest] = None):
+    """Fissa T0 adesso e avvia la timeline. Avvisa se la cache audio è incompleta,
+    senza bloccare."""
+    source = req.source if req else "manual"
+    lead_ms = min(max(req.lead_ms if req else 0.0, 0.0), LEAD_MS_MAX)
+    if not state.script_loaded or state.mode != "timeline" or not state.timeline:
+        raise HTTPException(status_code=400,
+                            detail="Il copione caricato non è in modalità Timeline")
+    try:
+        state.timeline.start(lead=lead_ms / 1000)
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    cache = _tts_cache_info(state.all_cues)
+    st = state.timeline.status()
+    log.info(f"⏱ Timeline avviata (source={source}, anticipo {lead_ms:.0f}ms)")
+    if cache.get("warning"):
+        log.warning(f"  ⚠ {cache['warning']}")
+    _save_timeline_state()
+    await notify_directors({"type": "timeline_started", "source": source,
+                            "lead_ms": round(lead_ms), **st, "tts_cache": cache})
+    return {"ok": True, "source": source, "lead_ms": round(lead_ms), **st, "tts_cache": cache}
+
+@app.post("/api/timeline/stop")
+async def api_timeline_stop():
+    """Ferma l'orologio. Per ripartire serve /api/engine/reset."""
+    if not state.timeline:
+        raise HTTPException(status_code=400,
+                            detail="Il copione caricato non è in modalità Timeline")
+    was_running = state.timeline.running or state.timeline.clock_running or state.timeline.paused
+    await _stop_timeline("manual")
+    return {"ok": True, "was_running": was_running, **state.timeline.status()}
+
+@app.post("/api/timeline/pause")
+async def api_timeline_pause():
+    """Mette in pausa: timecode fermo, nessuna cue a tempo. Si riprende con /resume."""
+    if not state.timeline:
+        raise HTTPException(status_code=400,
+                            detail="Il copione caricato non è in modalità Timeline")
+    try:
+        state.timeline.pause()
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    st = state.timeline.status()
+    _save_timeline_state()
+    await notify_directors({"type": "timeline_paused", **st})
+    return {"ok": True, **st}
+
+@app.post("/api/timeline/resume")
+async def api_timeline_resume():
+    """Riprende dopo una pausa, dal punto esatto in cui si era fermata."""
+    if not state.timeline:
+        raise HTTPException(status_code=400,
+                            detail="Il copione caricato non è in modalità Timeline")
+    try:
+        pause_len = state.timeline.resume()
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    st = state.timeline.status()
+    _save_timeline_state()
+    await notify_directors({"type": "timeline_resumed", "pause_seconds": round(pause_len, 1), **st})
+    return {"ok": True, "pause_seconds": round(pause_len, 1), **st}
+
+@app.get("/api/timeline/status")
+async def api_timeline_status():
+    if not state.timeline:
+        return {"mode": state.mode, "timeline": None}
+    return {"mode": state.mode, "timeline": state.timeline.status(),
+            "tts_cache": _tts_cache_info(state.all_cues)}
 
 class GotoSceneRequest(BaseModel):
     scene_id: int
@@ -695,10 +1031,11 @@ async def api_goto_scene(req: GotoSceneRequest):
     """Sposta il puntatore dell'engine all'inizio della scena specificata."""
     if not state.engine or not state.script_loaded:
         raise HTTPException(status_code=400, detail="Engine non inizializzato")
+    # scene_id nel parser è una stringa ("1"), nella richiesta un intero (1):
+    # si confronta come stringa. L'indice è quello nella lista del CueEngine.
     target_idx = next(
-        (i for i, c in enumerate(state.all_cues)
-         if getattr(c, "scene_id", None) == req.scene_id
-         and c.trigger.type == "line"),
+        (i for i, c in enumerate(state.engine.cues)
+         if str(getattr(c, "scene_id", "")) == str(req.scene_id)),
         None
     )
     if target_idx is None:
@@ -732,7 +1069,12 @@ async def api_script_clear():
     state.metadata = {}
     state.all_cues = []
     state.script_lines = []
+    await _stop_timeline("script_cleared")
     state.engine = None
+    state.timeline = None
+    state.script_path = None
+    state.mode = "stt"
+    _save_timeline_state()   # toglie il file di ripristino
     state.cues_fired_count = 0
     state.last_text.clear()
     state.last_audio.clear()
@@ -788,6 +1130,30 @@ async def api_tts_pregenerate():
     log.info(f"TTS pregenerate completato: {stats}")
     return {"ok": True, **stats}
 
+@app.get("/api/tts/cache")
+async def api_tts_cache():
+    """Stato della cache audio per il copione caricato (sola lettura)."""
+    if not state.script_loaded:
+        return {"script_loaded": False}
+    return {"script_loaded": True, "title": state.metadata.get("title", ""),
+            **_tts_cache_info(state.all_cues)}
+
+@app.post("/api/tts/cache/clear-script")
+async def api_tts_cache_clear_script():
+    """Cancella gli audio TTS generati per il copione caricato (memoria e disco).
+    Poi vanno pre-generati di nuovo con /api/tts/pregenerate."""
+    if not state.tts:
+        raise HTTPException(status_code=400, detail="TTS non configurato")
+    if not state.script_loaded or not state.all_cues:
+        raise HTTPException(status_code=400, detail="Nessun copione caricato")
+    loop = asyncio.get_event_loop()
+    removed = await loop.run_in_executor(None, state.tts.clear_for_cues, state.all_cues)
+    title = state.metadata.get("title", "")
+    log.info(f"🗑 Cache TTS del copione '{title}' svuotata dalla dashboard: {removed} file")
+    info = _tts_cache_info(state.all_cues)
+    await notify_directors({"type": "tts_cache_cleared", "removed": removed, "title": title})
+    return {"ok": True, "removed": removed, "tts_cache": info}
+
 class ConvertScriptRequest(BaseModel):
     text: str
     title: str = ""
@@ -819,17 +1185,19 @@ async def api_script_convert(req: ConvertScriptRequest):
 
         # Carica nel server
         meta, cues = await load_script_file(str(script_path))
-        auto = get_auto_cues(cues)
-        manual = get_manual_cues(cues)
 
-        await notify_directors({"type": "script_loaded", "metadata": meta})
+        await notify_directors({"type": "script_loaded", "metadata": meta,
+                                "mode": state.mode})
         return {
             "ok": True,
             "title": meta.get("title", ""),
-            "cues_total": len(cues),
-            "cues_auto": len(auto),
-            "cues_manual": len(manual),
+            "mode": state.mode,
+            **_cue_counts(cues),
         }
+    except ValueError as e:
+        # Errore nel testo del copione (sintassi, copione misto): niente traceback
+        log.warning(f"  Conversione rifiutata: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         log.error(f"  Conversione fallita: {e}", exc_info=True)
         raise HTTPException(status_code=400, detail=str(e))
@@ -1004,6 +1372,9 @@ async def ws_camera(websocket: WebSocket, camera_id: int):
         "cameras_online": list(state.operator_connections.keys()),
     })
 
+    # Stato tally corrente a questa camera (subito, non aspetta un cambio)
+    await _push_tally_operator(camera_id)
+
     # Se c'è una conference attiva che include questa camera, invitala
     if conference_state["active"] and camera_id in conference_state["cameras"]:
         try:
@@ -1098,20 +1469,49 @@ async def ws_director(websocket: WebSocket):
         "cues_fired": state.cues_fired_count,
         "script_loaded": state.script_loaded,
         "title": state.metadata.get("title", ""),
+        "mode": state.mode,
+        "timeline": state.timeline.status() if state.timeline else None,
+        # Ripristino dopo un riavvio del server: secondi trascorsi e cue saltate
+        "timeline_restored": ({"ago": round(time.time() - state.timeline_restored["at"]),
+                               "missed": state.timeline_restored["missed"]}
+                              if state.timeline_restored else None),
     }))
+
+    # Snapshot tally corrente per la regia
+    await websocket.send_text(json.dumps(_tally_snapshot_msg()))
 
     try:
         while True:
             data = await websocket.receive_text()
             msg = json.loads(data)
-            if msg.get("type") == "fire_cue":
-                log.debug(f"  Regia WS → fire_cue: {msg.get('cue_id')}")
-                await api_fire_cue(FireCueRequest(cue_id=msg["cue_id"]))
-            elif msg.get("type") == "reset":
-                log.debug("  Regia WS → reset")
-                await api_reset()
-            else:
-                log.debug(f"  Regia WS msg: {msg.get('type')}")
+            try:
+                if msg.get("type") == "fire_cue":
+                    log.debug(f"  Regia WS → fire_cue: {msg.get('cue_id')}")
+                    await api_fire_cue(FireCueRequest(cue_id=msg["cue_id"]))
+                elif msg.get("type") == "reset":
+                    log.debug("  Regia WS → reset")
+                    await api_reset()
+                elif msg.get("type") == "timeline_start":
+                    log.debug("  Regia WS → timeline_start")
+                    await api_timeline_start(TimelineStartRequest(
+                        source=msg.get("source", "manual"),
+                        lead_ms=msg.get("lead_ms", 0.0)))
+                elif msg.get("type") == "timeline_stop":
+                    log.debug("  Regia WS → timeline_stop")
+                    await api_timeline_stop()
+                elif msg.get("type") == "timeline_pause":
+                    log.debug("  Regia WS → timeline_pause")
+                    await api_timeline_pause()
+                elif msg.get("type") == "timeline_resume":
+                    log.debug("  Regia WS → timeline_resume")
+                    await api_timeline_resume()
+                else:
+                    log.debug(f"  Regia WS msg: {msg.get('type')}")
+            except HTTPException as e:
+                # Un comando rifiutato non deve chiudere la connessione regia
+                await websocket.send_text(json.dumps({
+                    "type": "error", "request": msg.get("type"), "detail": e.detail,
+                }))
 
     except WebSocketDisconnect:
         if websocket in state.director_connections:
@@ -1122,6 +1522,59 @@ async def ws_director(websocket: WebSocket):
         if websocket in state.director_connections:
             state.director_connections.remove(websocket)
         log.error(f"🎬 Errore WS regia: {e}", exc_info=True)
+
+# ---------------------------------------------------------------------------
+# Tally — REST mapping (dashboard) + WebSocket driver ATEM
+# ---------------------------------------------------------------------------
+class TallyMapRequest(BaseModel):
+    mapping: dict[str, int]   # {"cam_id": atem_input}
+
+@app.get("/api/tally/mapping")
+async def api_tally_mapping_get():
+    return {
+        "mapping": {str(k): v for k, v in state.tally_map.items()},
+        "cameras": NUM_CAMERAS,
+        "inputs": {str(k): v for k, v in state.tally_inputs.items()},
+        "stream": state.tally_stream,
+        "source": _tally_source_label(),
+        "atem_connected": state.tally_atem_connected,
+    }
+
+@app.post("/api/tally/mapping")
+async def api_tally_mapping_set(req: TallyMapRequest):
+    state.tally_map = {int(k): int(v) for k, v in req.mapping.items()}
+    _save_tally_map()
+    await push_tally_all()
+    log.info(f"Tally mapping aggiornato: {state.tally_map}")
+    return {"ok": True, "mapping": {str(k): v for k, v in state.tally_map.items()}}
+
+@app.websocket("/ws/tally")
+async def ws_tally(websocket: WebSocket):
+    """Riceve lo stato tally grezzo (per input ATEM) dal driver locale."""
+    await websocket.accept()
+    log.info("🔴 Driver tally connesso")
+    state.tally_source_alive = True
+    state.tally_last_msg = time.time()
+    await push_tally_all()
+    try:
+        while True:
+            data = await websocket.receive_text()
+            msg = json.loads(data)
+            if msg.get("type") == "tally_state":
+                state.tally_inputs = {int(k): v for k, v in msg.get("inputs", {}).items()}
+                state.tally_stream = msg.get("stream")
+                state.tally_atem_connected = bool(msg.get("atem_connected"))
+                state.tally_last_msg = time.time()
+                state.tally_source_alive = True
+                await push_tally_all()
+    except WebSocketDisconnect:
+        log.warning("🔴 Driver tally disconnesso")
+    except Exception as e:
+        log.error(f"🔴 Errore WS tally: {e}", exc_info=True)
+    finally:
+        state.tally_source_alive = False
+        state.tally_atem_connected = False
+        await push_tally_all()
 
 # ---------------------------------------------------------------------------
 # Manifest dinamico per camera — permette installazione PWA con cam corretta

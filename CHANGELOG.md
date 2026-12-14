@@ -1,3 +1,63 @@
+## [0.13.0] - 2026-12-14 — Modalità Timeline
+
+Unita in `main` insieme al lavoro del branch `feature/tally` (tally ATEM), da cui `feature/timeline` era partito. Guida d'uso: [`docs/timeline.md`](docs/timeline.md).
+
+### Aggiunto
+- **Modalità Timeline** (cue a tempo da uno start unico T0), alternativa alla modalità STT:
+  - `script-parser/timeline_engine.py` — `TimelineEngine` affiancato al `CueEngine`, stessa callback `on_cue_fired`
+  - trigger `time` con `at_seconds` nel parser; modalità dello show decisa al caricamento (`stt` | `timeline`)
+  - `POST /api/timeline/start` (start manuale, `source` pronto per il rilevatore audio), `POST /api/timeline/stop`, `GET /api/timeline/status`
+  - comandi `timeline_start` / `timeline_stop` via `/ws/director`
+  - eventi regia `timeline_started`, `timeline_stopped`, `timeline_finished`; `cue_fired` con `trigger_type` e `at_seconds`
+- **Convertitore**: sintassi `[T mm:ss]` / `[T hh:mm:ss]` con decimali facoltativi, id `S<n>-T<nn>`
+- **Descrizione delle cue a tempo** (`[T 1:26 - Inizio ritornello]`): riferimento per la regia come per le manuali, per poterle scattare a mano sapendo a cosa si riferiscono
+- **Dashboard**: cue a tempo con badge TEMPO e orario + descrizione nella lista cue, nei pulsanti manuali, in "Prossimo cue" e nel prompter (blocco `time_desc`); conteggio TEMPO / MANUALI nel riquadro copione
+- **Errori chiari sul copione** (con numero di riga): tempo scritto male, `[T]` senza istruzioni, tempi fuori ordine, `[CAMx:]` fuori da un blocco `[T]`, copione misto battute + tempi
+- `cues_time` nei conteggi (`/api/status`, upload, convert); `at_seconds` in `/api/cues` e nel prompter
+- **Avviso cache TTS** in modalità Timeline (al caricamento e allo start), senza generare: la pre-generazione resta manuale
+
+- **Timecode e START/STOP nell'intestazione della dashboard**, visibili in tutte le schede (Home, Prompter, Settings):
+  - timecode `hh:mm:ss:ff` a 25 o 50 fps, commutabile (scelta ricordata dal browser); calcolato sull'orologio del server, sincronizzato a ogni polling di stato
+  - stati PRONTO / IN CORSO / CUE FINITE / FERMO; START solo da PRONTO, STOP con conferma
+  - dopo l'ultima cue il timecode continua (lo show prosegue); allo STOP si congela, anche dopo un ricaricamento della pagina
+  - `TimelineEngine`: campo `clock_running` e tempo congelato allo stop; `/api/timeline/stop` ferma anche l'orologio dopo l'ultima cue
+- **PAUSA / RIPRENDI** della timeline, accanto a START e STOP:
+  - in pausa il timecode si ferma (lampeggia) e nessuna cue a tempo parte; le cue manuali restano scattabili
+  - alla ripresa T0 avanza della durata della pausa: timecode e cue riprendono dal punto esatto
+  - `POST /api/timeline/pause` e `/api/timeline/resume`, comandi `timeline_pause` / `timeline_resume` via `/ws/director`, eventi `timeline_paused` / `timeline_resumed`
+  - STOP resta definitivo e funziona anche durante una pausa
+- **Start da segnale audio (rilevatore a soglia)**, pannello START AUDIO in Home, visibile solo con un copione a tempo:
+  - ascolta il dispositivo scelto in DISPOSITIVO DI INPUT, con un proprio `AudioContext` e senza le elaborazioni del browser (niente controllo automatico del guadagno)
+  - soglia in dBFS e durata minima sopra soglia (ignora clic e colpi brevi; buchi sotto i 30 ms non azzerano il conteggio); la logica gira in un `AudioWorklet`, sul thread audio
+  - ARMA / DISARMA: armabile solo con la timeline PRONTA; dopo lo start si disarma da solo, dopo un RESET va riarmato a mano; lo stato ARMATO compare anche nella barra in alto
+  - T0 coincide con l'inizio reale del suono: il browser manda `lead_ms` (tempo dall'inizio del suono + metà del tempo di rete + correzione manuale) e il server anticipa T0 di tanto
+  - impostazioni ricordate dal browser
+- **Ripresa dopo un riavvio del server (T0 persistito)**: copione attivo e stato della timeline sono salvati in `server/timeline_state.json` a ogni cambio (caricamento, start, pausa, ripresa, stop, reset, cue uscita o saltata)
+  - all'avvio il server ricarica il copione e riprende la timeline: in corso conta anche il tempo a server spento, in pausa e fermata restano tali
+  - le cue scadute mentre il server era spento sono segnate come uscite senza inviarle (una cue persa non ha più validità) e vengono elencate nel log
+  - la dashboard, ricollegandosi, mostra l'avviso del riavvio con le cue saltate
+  - il file viene tolto quando si carica un copione STT o si cancella il copione; è escluso da git
+- Durata minima del rilevatore a partire da 5 ms (prima 20), per le subtracce click
+- `docs/timeline.md`: guida d'uso della modalità Timeline
+- `POST /api/timeline/start` accetta `lead_ms` (0–10000); l'evento `timeline_started` lo riporta
+- **Svuota cache audio del copione** in SETTINGS → TTS: cancella (memoria e disco) gli audio generati per il copione caricato, con conferma; gli altri copioni non vengono toccati. Serve a rifare le voci dopo un cambio di voce o di parametri. Riga di stato "N/M audio pronti" del copione caricato. Endpoint `GET /api/tts/cache` e `POST /api/tts/cache/clear-script`, evento regia `tts_cache_cleared`
+- Il pulsante **⟳ RIGENERA** diventa **⟳ PRE-GENERA**: genera solo gli audio mancanti (era già così, ma il nome faceva pensare a una rigenerazione completa)
+- Etichetta accanto al timecode: **ON AIR** grigio a timecode fermo, rosso pieno quando il timecode corre (anche dopo l'ultima cue); IN PAUSA e FERMO in arancione; ARMATO arancione lampeggiante. Sostituisce STT / PRONTO / IN CORSO / CUE FINITE
+- Intestazione della dashboard: niente più testi a capo su schermi stretti (sotto i 1600 px si nasconde "// CONTROL ROOM")
+
+### Modificato
+- Il copione viene validato **prima** di resettare lo show caricato e, per l'upload, prima di scriverlo su disco
+- `/ws/director`: un comando rifiutato risponde con `{"type": "error"}` invece di chiudere la connessione regia
+- `docs/cue-format.md` riallineato: formato piatto, trigger `time`, modalità dello show
+
+### Fix
+- Timecode in ritardo di 1–5 s in una scheda duplicata di Chrome, causa vera: duplicando una scheda (come tornando indietro nella cronologia) Chrome riusa le risposte in memoria anche se vecchie, e la dashboard prendeva per buona una `/api/status` di qualche secondo prima. Ora il server manda `Cache-Control: no-store` su `/api/*` e sulle pagine della regia, la dashboard chiede lo stato con `cache: 'no-store'` e scarta le risposte più vecchie dell'ultima ora del server già vista. Effetto collaterale utile: dopo un aggiornamento la dashboard non richiede più `Ctrl+F5`
+- Prima correzione parziale dello stesso sintomo: la prima stima dell'orologio del server, presa dal messaggio di benvenuto del WebSocket, veniva trattata come esatta e i riallineamenti successivi venivano scartati per 30 s. Ora è provvisoria e il primo polling la sostituisce; la scheda si riallinea anche appena torna in primo piano
+- `goto-scene` non spostava mai il puntatore (confronto `scene_id` stringa/intero)
+- `goto-scene` e fire manuale usavano l'indice in `all_cues` invece che nella lista del `CueEngine`
+
+---
+
 ## [0.12.0] - 2026-03-28 — Dashboard SETTINGS, STT live nel Prompter, fix conference e latch
 
 ### Aggiunto

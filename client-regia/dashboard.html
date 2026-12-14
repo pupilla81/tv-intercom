@@ -58,6 +58,49 @@ body::before {
 .hled.warn{ background:var(--amber); box-shadow:0 0 5px var(--amber); animation:blink 1s infinite; }
 .hled.err { background:var(--red); box-shadow:0 0 5px var(--red); }
 .hdr-space { flex:1; }
+
+/* ─── TIMECODE TIMELINE (header, visibile in tutte le schede) ─── */
+.tc-box   { display:flex; align-items:center; gap:10px; }
+.tc-lbl   { display:inline-block; font-size:10px; letter-spacing:2px; color:var(--muted); min-width:88px;
+            text-align:center; padding:3px 6px; border:1px solid transparent; border-radius:2px; }
+.tc-lbl.idle  { border-color:var(--border2); }                          /* ON AIR spento */
+.tc-lbl.onair { background:var(--red); border-color:var(--red); color:#fff; font-weight:bold;
+                box-shadow:0 0 10px rgba(255,51,51,0.45); }             /* ON AIR: il timecode corre */
+.tc-lbl.stop  { color:var(--amber); }
+.tc-val   { font-size:24px; letter-spacing:2px; color:var(--dim); min-width:176px; text-align:center; }
+.tc-val.ready { color:var(--text); }
+.tc-val.run   { color:var(--green); text-shadow:0 0 8px rgba(0,232,122,0.35); }
+.tc-val.stop  { color:var(--amber); }
+.tc-val.pause { color:var(--amber); animation:blink 1s infinite; }
+.tc-fps   { display:flex; border:1px solid var(--border2); border-radius:2px; overflow:hidden; }
+.tc-fps button { background:transparent; border:none; color:var(--muted); font-family:var(--mono);
+                 font-size:10px; letter-spacing:1px; padding:4px 8px; cursor:pointer; }
+.tc-fps button.on { background:var(--amber-dim); color:var(--amber); }
+.tc-btn   { padding:5px 12px; }
+.tc-lbl.armed { color:var(--amber); border-color:var(--amber); animation:blink 1s infinite; }
+
+/* ─── RILEVATORE START AUDIO ─── */
+.det-meter { position:relative; height:12px; background:var(--border); border-radius:2px; overflow:hidden; }
+.det-fill  { position:absolute; left:0; top:0; bottom:0; width:0%; background:var(--green); transition:width .05s; }
+.det-fill.over { background:var(--amber); }
+.det-thr   { position:absolute; top:0; bottom:0; width:2px; background:var(--red); }
+.det-scale { display:flex; justify-content:space-between; font-size:9px; letter-spacing:1px; color:var(--muted); }
+.det-row   { display:grid; grid-template-columns:86px 1fr 62px; align-items:center; gap:8px; }
+.det-row input[type=range] { width:100%; accent-color:var(--amber); }
+.det-val   { font-size:11px; color:var(--text); text-align:right; }
+.det-blink { animation:blink 1s infinite; }
+.hdr-logo, .hdr-date, .hled-group, .tc-lbl { white-space:nowrap; }
+/* Barra stretta: via il sottotitolo del logo e spazi ridotti, il timecode resta intero */
+@media (max-width:1600px) {
+  .hdr-logo span { display:none; }
+  .hdr-logo { margin-right:12px; letter-spacing:3px; }
+  .hdr .vsep { margin:0 10px; }
+}
+@media (max-width:1300px) {
+  .tc-lbl { min-width:0; }
+  .tc-val { font-size:20px; min-width:150px; }
+  .tc-btn { padding:5px 8px; }
+}
 .hdr-clock { font-size:18px; letter-spacing:3px; color:var(--amber); }
 .hdr-date  { font-size:10px; letter-spacing:2px; color:var(--muted); text-align:right; }
 
@@ -465,6 +508,18 @@ input[type=range].sl::-webkit-slider-thumb {
     <div class="hled" id="h-sc"></div>
     <span id="h-sc-lbl" style="color:var(--muted)">COPIONE</span>
   </div>
+  <div class="vsep"></div>
+  <div class="tc-box" title="Timecode della timeline: tempo trascorso dallo START (T0), orologio del server">
+    <span class="tc-lbl" id="tc-state">STT</span>
+    <span class="tc-val" id="tc-val">--:--:--:--</span>
+    <div class="tc-fps" title="Fotogrammi al secondo del timecode">
+      <button id="tc-fps-25" onclick="setFps(25)">25</button>
+      <button id="tc-fps-50" onclick="setFps(50)">50</button>
+    </div>
+    <button class="btn g tc-btn" id="tl-start" onclick="tlStart()" style="display:none" disabled>▶ START</button>
+    <button class="btn a tc-btn" id="tl-pause" onclick="tlPause()" style="display:none" disabled>❚❚ PAUSA</button>
+    <button class="btn r tc-btn" id="tl-stop"  onclick="tlStop()"  style="display:none" disabled>■ STOP</button>
+  </div>
   <div class="hdr-space"></div>
   <div style="text-align:right;">
     <div class="hdr-clock" id="clock">--:--:--</div>
@@ -587,6 +642,35 @@ input[type=range].sl::-webkit-slider-thumb {
 
         </div>
       </div>
+
+      <!-- START AUDIO — compare solo con un copione a tempo -->
+      <div class="sec" id="det-sec" style="display:none">
+        <div class="sec-h">START AUDIO <div class="spacer"></div><span class="tag" id="det-tag">DISARMATO</span></div>
+        <div class="sec-b" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="det-meter" title="Picco dell'ingresso audio; la linea rossa è la soglia">
+            <div class="det-fill" id="det-fill"></div>
+            <div class="det-thr" id="det-thr"></div>
+          </div>
+          <div class="det-scale"><span>-60</span><span id="det-lvl">— dB</span><span>0 dBFS</span></div>
+          <div class="det-row" title="Livello di picco che fa partire la timeline">
+            <span class="flbl" style="margin:0">SOGLIA</span>
+            <input type="range" id="det-thr-in" min="-60" max="-3" step="1" oninput="detSetting()"/>
+            <span class="det-val" id="det-thr-v">-30 dB</span>
+          </div>
+          <div class="det-row" title="Per quanto il suono deve restare sopra soglia: ignora colpi e rumori brevi">
+            <span class="flbl" style="margin:0">DURATA MIN.</span>
+            <input type="range" id="det-dur-in" min="5" max="1000" step="5" oninput="detSetting()"/>
+            <span class="det-val" id="det-dur-v">150 ms</span>
+          </div>
+          <div class="det-row" title="Millisecondi in più di cui anticipare T0 (positivo) o ritardarlo (negativo), per compensare la latenza dell'ingresso">
+            <span class="flbl" style="margin:0">CORREZIONE</span>
+            <input type="number" class="inp" id="det-corr-in" min="-2000" max="2000" step="10" oninput="detSetting()" style="padding:4px 7px;"/>
+            <span class="det-val">ms</span>
+          </div>
+          <button class="btn w a" id="det-arm" onclick="detToggleArm()" disabled>◎ ARMA</button>
+          <div class="stt-det" id="det-note">Ascolta il dispositivo scelto in DISPOSITIVO DI INPUT (sezione STT)</div>
+        </div>
+      </div>
     </div>
 
     <!-- COL 2: Copione -->
@@ -597,7 +681,7 @@ input[type=range].sl::-webkit-slider-thumb {
           <div class="si">
             <div class="si-row"><span class="si-lbl">TITOLO</span><span class="si-val a" id="si-title">—</span></div>
             <div class="si-row"><span class="si-lbl">CUE TOTALI</span><span class="si-val" id="si-tot">—</span></div>
-            <div class="si-row"><span class="si-lbl">AUTO / MANUALI</span><span class="si-val" id="si-split">—</span></div>
+            <div class="si-row"><span class="si-lbl" id="si-split-lbl">AUTO / MANUALI</span><span class="si-val" id="si-split">—</span></div>
             <div class="si-row"><span class="si-lbl">SCATTATI</span><span class="si-val g" id="si-fired">0</span></div>
             <div class="pbar"><div class="pfill" id="si-prog" style="width:0%"></div></div>
           </div>
@@ -697,6 +781,18 @@ input[type=range].sl::-webkit-slider-thumb {
       ">—</div>
     </div>
 
+    <!-- TALLY compatto -->
+    <div id="p-tally" style="padding:9px 13px;border-bottom:1px solid var(--border);flex-shrink:0;">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+        <span style="font-size:9px;letter-spacing:2px;color:var(--muted);">TALLY</span>
+        <span style="font-size:9px;letter-spacing:1px;">
+          <span id="p-tally-src" style="color:var(--muted);">— assente</span>
+          <span id="p-tally-stream" style="color:var(--muted);margin-left:8px;">STREAM —</span>
+        </span>
+      </div>
+      <div id="p-tally-tiles" style="display:flex;gap:5px;"></div>
+    </div>
+
     <div class="ncb" id="ncb" style="display:none;">
       <div class="ncb-lbl">PROSSIMO CUE</div>
       <div class="ncb-txt" id="ncb-txt">—</div>
@@ -750,6 +846,26 @@ input[type=range].sl::-webkit-slider-thumb {
         <div id="stt-settings-status" style="font-size:9px;color:var(--muted);min-height:14px;letter-spacing:1px;"></div>
       </div>
     </div>
+
+    <!-- ── TALLY ── -->
+    <div class="sec" style="border-radius:4px;overflow:hidden;margin-bottom:16px;">
+      <div class="sec-h">📺 TALLY — MAPPING &amp; STATO</div>
+      <div class="sec-b" style="display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;gap:14px;font-size:10px;letter-spacing:1px;flex-wrap:wrap;">
+          <span>SORGENTE: <span id="ts-src" style="color:var(--muted);">—</span></span>
+          <span>STREAM: <span id="ts-stream" style="color:var(--muted);">—</span></span>
+          <span>ATEM: <span id="ts-atem" style="color:var(--muted);">—</span></span>
+        </div>
+        <div class="flbl">MAPPING CAMERA → INPUT ATEM</div>
+        <div style="font-size:9px;color:var(--muted);margin-bottom:2px;letter-spacing:0;">
+          Camere senza input presente sul mixer restano "non assegnate"
+        </div>
+        <div id="tally-map-rows" style="display:flex;flex-direction:column;gap:6px;"></div>
+        <button class="btn a w" onclick="saveTallyMapping()"
+          title="Salva il mapping sul server (nessun riavvio del driver)">SALVA MAPPING</button>
+        <div id="tally-map-status" style="font-size:9px;color:var(--muted);min-height:14px;letter-spacing:1px;"></div>
+      </div>
+    </div>
   </div>
 
   <!-- ── TTS ── -->
@@ -785,9 +901,15 @@ input[type=range].sl::-webkit-slider-thumb {
       <div class="brow">
         <button class="btn a" onclick="ttsSave()" title="Applica voce e parametri al server">APPLICA</button>
         <button class="btn" onclick="ttsTest()" title="Riproduci audio di test con le impostazioni attuali">▶ TEST</button>
-        <button class="btn g" onclick="ttsPregen()" title="Rigenera tutti gli audio TTS con la config attuale">⟳ RIGENERA</button>
+        <button class="btn g" onclick="ttsPregen()" title="Genera gli audio che mancano per il copione caricato; quelli già pronti restano. Per rifarli tutti: prima SVUOTA CACHE DEL COPIONE">⟳ PRE-GENERA</button>
       </div>
       <div id="tts-status" style="font-size:9px;padding:4px 13px;color:var(--muted);min-height:18px;letter-spacing:1px;"></div>
+      <div style="padding:8px 13px 12px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:7px;">
+        <div class="flbl" style="margin:0">CACHE AUDIO DEL COPIONE</div>
+        <div id="tts-cache-info" style="font-size:10px;letter-spacing:1px;color:var(--muted);">—</div>
+        <button class="btn r w" onclick="ttsClearScriptCache()"
+          title="Cancella gli audio generati per il copione caricato, per rifarli dopo un cambio di voce o di parametri. Gli altri copioni non vengono toccati">🗑 SVUOTA CACHE DEL COPIONE</button>
+      </div>
     </div>
 
     <!-- Link utili -->
@@ -853,6 +975,8 @@ let autoScroll = true;
 window.addEventListener('load', () => {
   buildCamGrid(); clock(); connectWS();
   loadVoices(); pollStatus(); refreshScripts();
+  buildPrompterTally();
+  detPaintCfg(); renderTlControls(); tcLoop();
   setInterval(pollStatus, 5000);
 });
 
@@ -872,7 +996,7 @@ function sw(t) {
     document.getElementById('tab-'+x).classList.toggle('active', x===t);
     document.getElementById('pane-'+x).classList.toggle('active', x===t);
   });
-  if (t === 'settings') buildSettingsPage();
+  if (t === 'settings') { buildSettingsPage(); ttsCacheInfo(); }
 }
 
 /* ══ WEBSOCKET ══ */
@@ -889,14 +1013,44 @@ function onMsg(m) {
     case 'init':
       camsOnline = new Set(m.cameras_online||[]);
       updateCams();
+      setTimeline(m.mode||'stt', m.timeline||null, true);
+      if (m.timeline_restored && m.timeline_restored.ago < 600) {
+        const miss = m.timeline_restored.missed || [];
+        addLog(`♻ Il server si è riavviato: timeline ripresa dal punto giusto` +
+               (miss.length ? ` (cue saltate durante il riavvio: ${miss.join(', ')})` : ''), 'warn');
+      }
       if(m.script_loaded) { led('sc','on','COPIONE'); pollStatus(); loadCues(); }
       break;
+    case 'timeline_started':
+      setTimeline('timeline', m, true);
+      addLog(`⏱ Timeline START (${m.source==='audio'?`segnale audio, T0 anticipato di ${m.lead_ms} ms`:'manuale'})`,'ok');
+      if (m.tts_cache?.warning) { addLog(`⚠ ${m.tts_cache.warning}`,'warn'); toast('Cache audio incompleta','a'); }
+      pollStatus(); break;
+    case 'timeline_stopped':
+      setTimeline('timeline', m, true);
+      if (m.reason === 'manual') addLog(`⏱ Timeline STOP a ${fmtTC(m.elapsed||0, tcFps)}`,'warn');
+      pollStatus(); break;
+    case 'timeline_paused':
+      setTimeline('timeline', m, true);
+      addLog(`⏱ Timeline in PAUSA a ${fmtTC(m.elapsed||0, tcFps)}`,'warn'); break;
+    case 'timeline_resumed':
+      setTimeline('timeline', m, true);
+      addLog(`⏱ Timeline RIPRESA a ${fmtTC(m.elapsed||0, tcFps)} (pausa di ${m.pause_seconds}s)`,'ok');
+      pollStatus(); break;
+    case 'tts_cache_cleared':
+      addLog(`🗑 Cache audio di "${m.title}" svuotata: ${m.removed} file`, 'warn');
+      ttsCacheInfo(); break;
+    case 'timeline_finished':
+      setTimeline('timeline', m, true);
+      addLog('⏱ Tutte le cue a tempo sono uscite (il timecode continua)','ok'); break;
     case 'camera_connected':
       camsOnline = new Set(m.cameras_online||[]);
       updateCams(); addLog(`CAM ${m.camera} connessa`,'ok'); break;
     case 'camera_disconnected':
       camsOnline = new Set(m.cameras_online||[]);
       updateCams(); addLog(`CAM ${m.camera} disconnessa`,'warn'); break;
+    case 'tally':
+      onTally(m); break;
     case 'cue_fired':
       onCueFired(m); break;
     case 'cue_skipped':
@@ -904,7 +1058,7 @@ function onMsg(m) {
       markFired(m.cue_id);
       break;
     case 'script_loaded':
-      led('sc','on','COPIONE'); pollStatus(); loadCues();
+      led('sc','on','COPIONE'); pollStatus(); loadCues(); ttsCacheInfo();
       toast(`Copione: ${m.metadata?.title||''}`, 'g'); break;
     case 'stt_started':
       led('stt','on','STT');
@@ -925,11 +1079,13 @@ function onMsg(m) {
       // chunk trascrizione in arrivo — aggiorna box prompter
       updatePrompterSTT(true, m.text); break;
     case 'engine_reset':
+      if (m.timeline) setTimeline('timeline', m.timeline, true);
       addLog('Engine resettato','warn'); loadCues(); pollStatus(); break;
     case 'scene_changed':
       addLog(`Scena attiva: ${m.scene_id}`, 'ok'); break;
     case 'script_cleared':
       cues=[]; led('sc','off','COPIONE');
+      setTimeline('stt', null, true);
       addLog('Copione e cache TTS cancellati dal server','warn');
       renderCueList(); renderManualCues(); renderScript(); populateSceneSelect();
       break;
@@ -979,8 +1135,334 @@ function onCueFired(m) {
 
 /* ══ STATUS ══ */
 async function pollStatus() {
-  try { const r = await fetch(`${S}/api/status`); status = await r.json(); updateUI(); } catch(e){}
+  try {
+    const sent = Date.now(), t0 = performance.now();
+    const r = await fetch(`${S}/api/status`, { cache: 'no-store' }); status = await r.json();
+    if (status.timeline) syncClock(status.timeline.server_time, (performance.now() - t0) / 1000);
+    // Un evento WS arrivato durante la richiesta è più recente di questa risposta
+    if (tlEventAt < sent) setTimeline(status.mode||'stt', status.timeline||null, false);
+    updateUI();
+  } catch(e){}
 }
+
+/* ══ TIMELINE: timecode + START / STOP ══ */
+let tl = null;          // stato timeline dal server (null = nessun copione a tempo)
+let tlMode = 'stt';
+let tlEventAt = 0;      // ora locale dell'ultimo evento WS sulla timeline
+let clockSync = null;   // { offset: ora server − ora locale (s), rtt, at }
+let tcFps = (() => { try { return Number(localStorage.getItem('tc_fps')) === 50 ? 50 : 25; } catch(e) { return 25; } })();
+
+let lastServerTime = 0;   // ora del server più recente vista: una risposta più vecchia è riciclata
+function syncClock(serverTime, rtt) {
+  if (serverTime == null) return;
+  if (serverTime < lastServerTime - 0.05) return;   // risposta vecchia (cache del browser): scartata
+  lastServerTime = Math.max(lastServerTime, serverTime);
+  const now = Date.now(), offset = serverTime + (isFinite(rtt) ? rtt / 2 : 0) - now / 1000;
+  // Tiene il campione con meno latenza; lo rinnova comunque ogni 30 s
+  if (!clockSync || rtt <= clockSync.rtt * 1.5 || now - clockSync.at > 30000)
+    clockSync = { offset, rtt, at: now };
+}
+const serverNow = () => Date.now() / 1000 + (clockSync ? clockSync.offset : 0);
+// Quando la scheda torna in primo piano si riallinea subito, senza aspettare il polling
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pollStatus(); });
+
+function setTimeline(mode, t, fromEvent) {
+  tlMode = mode; tl = t;
+  if (fromEvent) {
+    tlEventAt = Date.now();
+    // Stima provvisoria: un evento WS può arrivare in ritardo (pagina ancora in
+    // caricamento, scheda in secondo piano), quindi non è affidabile. Con rtt
+    // infinito il primo polling HTTP, misurato, la sostituisce subito.
+    if (!clockSync && t && t.server_time != null) syncClock(t.server_time, Infinity);
+  }
+  renderTlControls();
+}
+
+function tlElapsed() {
+  if (!tl || !tl.started) return 0;
+  if (tl.clock_running && tl.started_at) return Math.max(0, serverNow() - tl.started_at);
+  return tl.elapsed || 0;   // fermato: tempo congelato allo STOP
+}
+
+// 86.48 s a 25 fps → "00:01:26:12" (ore:minuti:secondi:fotogrammi)
+function fmtTC(sec, fps) {
+  const tot = Math.floor(sec * fps + 1e-6), f = tot % fps, s = Math.floor(tot / fps);
+  const p = n => String(n).padStart(2, '0');
+  return `${p(Math.floor(s / 3600))}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}:${p(f)}`;
+}
+
+let tcLast = '';
+function tcLoop() {
+  const el = document.getElementById('tc-val');
+  let txt = '--:--:--:--', cls = 'tc-val';
+  if (tlMode === 'timeline' && tl) {
+    txt = fmtTC(tlElapsed(), tcFps);
+    cls = 'tc-val ' + (!tl.started ? 'ready' : tl.paused ? 'pause' : tl.clock_running ? 'run' : 'stop');
+  }
+  if (txt !== tcLast) { el.textContent = txt; tcLast = txt; }
+  if (el.className !== cls) el.className = cls;
+  requestAnimationFrame(tcLoop);
+}
+
+function renderTlControls() {
+  const on = tlMode === 'timeline' && !!tl;
+  const st = document.getElementById('tc-state');
+  // ON AIR grigio a timecode fermo (anche con copione STT), rosso quando corre,
+  // anche dopo l'ultima cue: lo show continua. Pausa, stop e armato restano scritti.
+  let lbl = 'ON AIR', cls = 'tc-lbl idle';
+  if (on && tl.started) {
+    if (tl.stopped)            { lbl = 'FERMO';    cls = 'tc-lbl stop'; }
+    else if (tl.paused)        { lbl = 'IN PAUSA'; cls = 'tc-lbl stop'; }
+    else                       {                   cls = 'tc-lbl onair'; }
+  } else if (on && det.state === 'armed') { lbl = 'ARMATO'; cls = 'tc-lbl armed'; }
+  st.textContent = lbl; st.className = cls;
+  const bs = document.getElementById('tl-start'), bp = document.getElementById('tl-stop'),
+        bz = document.getElementById('tl-pause');
+  bs.style.display = bp.style.display = bz.style.display = on ? '' : 'none';
+  const live = on && tl.started && !tl.stopped;   // partita e non fermata (anche in pausa)
+  bs.disabled = !(on && !tl.started);
+  bp.disabled = !live;
+  bz.disabled = !live;
+  bz.textContent = on && tl.paused ? '▶ RIPRENDI' : '❚❚ PAUSA';
+  bz.className = on && tl.paused ? 'btn g tc-btn' : 'btn a tc-btn';
+  bz.title = on && tl.paused ? 'Riprende dal punto esatto in cui si era fermata'
+                             : 'Ferma timecode e cue a tempo, si può riprendere';
+  bs.title = on && tl.started ? 'Già avviata: RESET per ripartire' : 'Fissa T0 adesso e avvia la timeline';
+  document.getElementById('tc-fps-25').className = tcFps === 25 ? 'on' : '';
+  document.getElementById('tc-fps-50').className = tcFps === 50 ? 'on' : '';
+  renderDetector();
+}
+
+function setFps(f) {
+  tcFps = f;
+  try { localStorage.setItem('tc_fps', String(f)); } catch(e) {}
+  renderTlControls();
+}
+
+async function tlStart() {
+  document.getElementById('tl-start').disabled = true;
+  try {
+    const r = await fetch(`${S}/api/timeline/start`, { method:'POST',
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify({source:'manual'}) });
+    const d = await r.json();
+    if (!r.ok) { toast(d.detail || 'START rifiutato', 'e'); addLog(`⏱ START rifiutato: ${d.detail || r.status}`, 'err'); }
+  } catch(e) { toast('Server non raggiungibile', 'e'); }
+  renderTlControls();
+}
+
+async function tlPause() {
+  const resume = !!(tl && tl.paused);
+  document.getElementById('tl-pause').disabled = true;
+  try {
+    const r = await fetch(`${S}/api/timeline/${resume ? 'resume' : 'pause'}`, { method:'POST' });
+    const d = await r.json();
+    if (!r.ok) toast(d.detail || (resume ? 'Ripresa rifiutata' : 'Pausa rifiutata'), 'e');
+  } catch(e) { toast('Server non raggiungibile', 'e'); }
+  renderTlControls();
+}
+
+async function tlStop() {
+  if (!confirm('Fermare la timeline?\nIl timecode si ferma e le cue a tempo non partono più.\nPer ripartire servirà RESET.')) return;
+  try {
+    const r = await fetch(`${S}/api/timeline/stop`, { method:'POST' });
+    const d = await r.json();
+    if (!r.ok) toast(d.detail || 'STOP rifiutato', 'e');
+  } catch(e) { toast('Server non raggiungibile', 'e'); }
+}
+
+/* ══ RILEVATORE DI START AUDIO (modalità Timeline) ══════════════════════
+   Ascolta lo stesso dispositivo scelto in DISPOSITIVO DI INPUT, con un proprio
+   AudioContext (indipendente dallo STT). La soglia gira in un AudioWorklet, sul
+   thread audio: non rallenta se la scheda non è in primo piano. Quando il picco
+   resta sopra soglia per la durata minima, manda START al server con l'anticipo
+   misurato (lead_ms), così T0 coincide con l'inizio reale del suono.
+═════════════════════════════════════════════════════════════════════════ */
+const DET_WORKLET = `class StartDetector extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.armed = false; this.thr = 0.0316; this.minDur = 0.15;
+    this.onset = null; this.gap = 0; this.acc = 0; this.last = 0;
+    this.port.onmessage = e => {
+      const d = e.data;
+      if (d.thr !== undefined) this.thr = d.thr;
+      if (d.minDur !== undefined) this.minDur = d.minDur;
+      if (d.armed !== undefined) { this.armed = d.armed; this.onset = null; this.gap = 0; }
+    };
+  }
+  process(inputs) {
+    const inp = inputs[0];
+    if (!inp || !inp.length) return true;
+    let peak = 0;
+    for (const ch of inp) for (let i = 0; i < ch.length; i++) { const a = ch[i] < 0 ? -ch[i] : ch[i]; if (a > peak) peak = a; }
+    if (peak > this.acc) this.acc = peak;
+    if (currentTime - this.last >= 0.05) { this.port.postMessage({ type: 'level', peak: this.acc }); this.acc = 0; this.last = currentTime; }
+    if (this.armed) {
+      const dt = inp[0].length / sampleRate;
+      if (peak >= this.thr) {
+        if (this.onset === null) this.onset = currentTime;
+        this.gap = 0;
+        if (currentTime + dt - this.onset >= this.minDur) {
+          this.armed = false;
+          this.port.postMessage({ type: 'trigger', onset: this.onset, peak });
+        }
+      } else if (this.onset !== null) {
+        this.gap += dt;                       // buchi < 30 ms non azzerano il conteggio
+        if (this.gap > 0.03) { this.onset = null; this.gap = 0; }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('start-detector', StartDetector);`;
+
+const det = { ctx: null, stream: null, node: null, devId: null, state: 'off', opening: false, lastDb: -Infinity };
+let detCfg = (() => {
+  const def = { thr: -30, dur: 150, corr: 0 };
+  try { return Object.assign(def, JSON.parse(localStorage.getItem('det_cfg') || '{}')); } catch(e) { return def; }
+})();
+
+async function detOpen() {
+  const devId = document.getElementById('stt-dev').value || 'default';
+  if (det.ctx && det.devId === devId) return true;
+  detClose();
+  try {
+    // Niente elaborazioni del browser: il controllo automatico del guadagno falserebbe la soglia
+    const a = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    if (devId !== 'default') a.deviceId = { exact: devId };
+    det.stream = await navigator.mediaDevices.getUserMedia({ audio: a });
+    det.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const url = URL.createObjectURL(new Blob([DET_WORKLET], { type: 'application/javascript' }));
+    await det.ctx.audioWorklet.addModule(url);
+    det.node = new AudioWorkletNode(det.ctx, 'start-detector');
+    const mute = det.ctx.createGain(); mute.gain.value = 0;   // tiene vivo il nodo senza suonare
+    det.ctx.createMediaStreamSource(det.stream).connect(det.node);
+    det.node.connect(mute).connect(det.ctx.destination);
+    det.node.port.onmessage = e => detOnMsg(e.data);
+    det.devId = devId;
+    detSendCfg();
+    try { await det.ctx.resume(); } catch(e) {}
+    detNote();
+    return true;
+  } catch(e) {
+    detClose();
+    document.getElementById('det-note').textContent = 'Ingresso audio non disponibile: ' + e.message;
+    addLog('Rilevatore audio: ' + e.message, 'err');
+    return false;
+  }
+}
+
+function detClose() {
+  if (det.stream) det.stream.getTracks().forEach(t => t.stop());
+  if (det.ctx) det.ctx.close().catch(() => {});
+  det.ctx = det.stream = det.node = null; det.devId = null;
+  const f = document.getElementById('det-fill'); if (f) f.style.width = '0%';
+}
+
+function detSendCfg() {
+  if (!det.node) return;
+  det.node.port.postMessage({ thr: Math.pow(10, detCfg.thr / 20), minDur: detCfg.dur / 1000,
+                              armed: det.state === 'armed' });
+}
+
+function detNote() {
+  const n = document.getElementById('det-note');
+  if (!n) return;
+  if (det.ctx && det.ctx.state === 'suspended') n.textContent = 'Ascolto in attesa: clicca un punto qualsiasi della pagina';
+  else n.textContent = 'Ascolta il dispositivo scelto in DISPOSITIVO DI INPUT (sezione STT)';
+}
+
+function detOnMsg(d) {
+  if (d.type === 'level') {
+    const db = d.peak > 0 ? 20 * Math.log10(d.peak) : -Infinity;
+    det.lastDb = db;
+    const pct = Math.max(0, Math.min(100, (db + 60) / 60 * 100));
+    const f = document.getElementById('det-fill');
+    if (f) { f.style.width = pct + '%'; f.className = 'det-fill' + (db >= detCfg.thr ? ' over' : ''); }
+    const l = document.getElementById('det-lvl');
+    if (l) l.textContent = isFinite(db) ? `${db.toFixed(0)} dB` : '— dB';
+  } else if (d.type === 'trigger') {
+    if (det.state !== 'armed') return;
+    det.state = 'fired';
+    // Anticipo = tempo dall'inizio del suono a ora + metà del tempo di andata/ritorno col server + correzione
+    const lead = Math.max(0, (det.ctx.currentTime - d.onset) * 1000
+                            + (clockSync ? clockSync.rtt * 500 : 0) + Number(detCfg.corr || 0));
+    detStartTimeline(lead, d.peak);
+    renderTlControls();
+  }
+}
+
+async function detStartTimeline(lead, peak) {
+  const db = peak > 0 ? (20 * Math.log10(peak)).toFixed(0) : '?';
+  try {
+    const r = await fetch(`${S}/api/timeline/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source: 'audio', lead_ms: Math.round(lead) }) });
+    const res = await r.json();
+    if (r.ok) addLog(`🎚 Start audio: picco ${db} dB, T0 anticipato di ${Math.round(lead)} ms`, 'ok');
+    else addLog(`🎚 Start audio rifiutato: ${res.detail || r.status}`, 'warn');
+  } catch(e) { addLog('🎚 Start audio: server non raggiungibile', 'err'); }
+}
+
+async function detToggleArm() {
+  if (det.state === 'armed') { detDisarm(true); renderTlControls(); return; }
+  if (!(tlMode === 'timeline' && tl && !tl.started)) return;
+  if (!(await detOpen())) return;
+  try { await det.ctx.resume(); } catch(e) {}
+  det.state = 'armed';
+  detSendCfg(); detNote();
+  addLog(`🎚 Rilevatore ARMATO: soglia ${detCfg.thr} dB, durata minima ${detCfg.dur} ms`, 'warn');
+  renderTlControls();
+}
+
+function detDisarm(log) {
+  det.state = 'off';
+  detSendCfg();
+  if (log) addLog('🎚 Rilevatore disarmato', '');
+}
+
+function detSetting() {
+  detCfg.thr  = Number(document.getElementById('det-thr-in').value);
+  detCfg.dur  = Number(document.getElementById('det-dur-in').value);
+  detCfg.corr = Number(document.getElementById('det-corr-in').value) || 0;
+  try { localStorage.setItem('det_cfg', JSON.stringify(detCfg)); } catch(e) {}
+  detSendCfg(); detPaintCfg();
+}
+
+function detPaintCfg() {
+  document.getElementById('det-thr-in').value = detCfg.thr;
+  document.getElementById('det-dur-in').value = detCfg.dur;
+  if (document.activeElement !== document.getElementById('det-corr-in'))
+    document.getElementById('det-corr-in').value = detCfg.corr;
+  document.getElementById('det-thr-v').textContent = `${detCfg.thr} dB`;
+  document.getElementById('det-dur-v').textContent = `${detCfg.dur} ms`;
+  document.getElementById('det-thr').style.left = `calc(${(detCfg.thr + 60) / 60 * 100}% - 1px)`;
+}
+
+function renderDetector() {
+  const sec = document.getElementById('det-sec');
+  if (!sec) return;
+  const on = tlMode === 'timeline' && !!tl;
+  sec.style.display = on ? '' : 'none';
+  if (!on) { if (det.ctx) detClose(); det.state = 'off'; return; }
+  if (!det.ctx && !det.opening) { det.opening = true; detOpen().finally(() => { det.opening = false; }); }
+  const ready = !tl.started;
+  if (!ready && det.state === 'armed') detDisarm(false);   // partita in altro modo: non serve più
+  if (ready && det.state === 'fired') det.state = 'off';    // dopo un RESET si riarma a mano
+  const tag = document.getElementById('det-tag'), btn = document.getElementById('det-arm');
+  if (!ready)                      { tag.textContent = tl.started ? 'PARTITO' : 'DISARMATO'; tag.className = 'tag green'; }
+  else if (det.state === 'armed')  { tag.textContent = 'ARMATO';    tag.className = 'tag red det-blink'; }
+  else                             { tag.textContent = 'DISARMATO'; tag.className = 'tag'; }
+  btn.disabled = !ready;
+  btn.textContent = det.state === 'armed' && ready ? '✕ DISARMA' : '◎ ARMA';
+  btn.className = 'btn w ' + (det.state === 'armed' && ready ? 'r' : 'a');
+  btn.title = ready ? 'Quando il suono supera la soglia per la durata minima, la timeline parte da sola'
+                    : 'La timeline è già partita: RESET per riarmare';
+}
+
+// Riattiva l'ascolto se il browser l'aveva sospeso in attesa di un clic
+document.addEventListener('click', () => {
+  if (det.ctx && det.ctx.state === 'suspended') det.ctx.resume().then(detNote).catch(() => {});
+}, true);
+
 
 function updateUI() {
   led('sc', status.script_loaded?'on':'off', 'COPIONE');
@@ -993,7 +1475,13 @@ function updateUI() {
   if(status.script_loaded) {
     document.getElementById('si-title').textContent = status.title||'—';
     document.getElementById('si-tot').textContent = status.cues_total||0;
-    document.getElementById('si-split').textContent = `${status.cues_auto||0} / ${status.cues_manual||0}`;
+    if (status.mode === 'timeline') {
+      document.getElementById('si-split-lbl').textContent = 'TEMPO / MANUALI';
+      document.getElementById('si-split').textContent = `${status.cues_time||0} / ${status.cues_manual||0}`;
+    } else {
+      document.getElementById('si-split-lbl').textContent = 'AUTO / MANUALI';
+      document.getElementById('si-split').textContent = `${status.cues_auto||0} / ${status.cues_manual||0}`;
+    }
     document.getElementById('si-fired').textContent = status.cues_fired||0;
     const pct = status.cues_total ? Math.round((status.cues_fired/status.cues_total)*100) : 0;
     document.getElementById('si-prog').style.width = pct+'%';
@@ -1054,14 +1542,29 @@ async function loadCues() {
   } catch(e) { addLog('Errore cue: '+e.message,'err'); }
 }
 
+// Tempo cue a tempo: 86 → "01:26", 3723 → "1:02:03"
+function fmtT(sec) {
+  if (sec == null) return '';
+  const w = Math.floor(sec), h = Math.floor(w/3600), m = Math.floor((w%3600)/60), s = w%60;
+  const p = n => String(n).padStart(2,'0');
+  const d = sec - w >= 0.05 ? '.' + Math.round((sec - w)*10) % 10 : '';
+  return (h ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`) + d;
+}
+// Etichetta di riferimento per la regia: battuta, descrizione manuale o "tempo · descrizione"
+function cueLabel(c) {
+  if (c.type === 'time') return `⏱ ${fmtT(c.at_seconds)}${c.trigger_text ? ' · ' + c.trigger_text : ''}`;
+  return c.trigger_text || c.cue_id;
+}
+
 function renderCueList() {
   const l = document.getElementById('cueList');
   if(!cues.length) { l.innerHTML='<div style="padding:18px 13px;color:var(--muted);font-size:9px;">Nessun cue</div>'; return; }
   l.innerHTML = cues.map(c => {
-    const tp = c.type==='line'?'auto':'manual';
+    const tp = c.type==='line'?'auto':(c.type==='time'?'time':'manual');
     const fired = c.fired;
     const cams = (c.cameras||[]).map(n=>`<span class="cam-chip">C${n}</span>`).join('');
-    const trig = c.trigger_text?(c.trigger_text.length>34?c.trigger_text.slice(0,31)+'…':c.trigger_text):c.cue_id;
+    const lbl = cueLabel(c);
+    const trig = lbl.length>34 ? lbl.slice(0,31)+'…' : lbl;
     const btns = !fired ? `
       <div style="display:flex;gap:4px;margin-top:4px;">
         <button class="fire-btn" onclick="fireCue('${c.cue_id}')">▶ FIRE</button>
@@ -1071,7 +1574,7 @@ function renderCueList() {
     return `<div class="ci ${fired?'fired':''}" id="ci-${c.cue_id}">
       <div class="ci-head">
         <span class="ci-id">${c.cue_id}</span>
-        <span class="ci-type ${fired?'fired':tp}">${fired?'SCATTATO':(tp==='auto'?'AUTO':'MANUALE')}</span>
+        <span class="ci-type ${fired?'fired':(tp==='auto'?'auto':'manual')}">${fired?'SCATTATO':(tp==='auto'?'AUTO':(tp==='time'?'TEMPO':'MANUALE'))}</span>
       </div>
       <div class="ci-trigger">${trig}</div>
       <div class="ci-cams">${cams}</div>${btns}
@@ -1084,9 +1587,10 @@ function renderManualCues() {
   const man = cues.filter(c=>c.type!=='line');
   if(!man.length) { el.innerHTML='<div style="font-size:9px;color:var(--muted);">Nessun cue manuale</div>'; return; }
   el.innerHTML = man.map(c=>`
-    <button class="btn w ${c.fired?'':'a'}" style="text-align:left;padding:5px 9px;font-size:9px;letter-spacing:1px;${c.fired?'opacity:.4':''}"
+    <button class="btn w ${c.fired?'':'a'}" style="text-align:left;padding:5px 9px;font-size:9px;letter-spacing:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${c.fired?'opacity:.4':''}"
+      title="${esc(c.cue_id + ' — ' + cueLabel(c))}"
       onclick="fireCue('${c.cue_id}')" ${c.fired?'disabled':''}>
-      ▶ ${c.cue_id} — ${(c.trigger_text||'').slice(0,28)}
+      ▶ ${c.cue_id} — ${esc(c.type==='time' ? cueLabel(c) : (c.trigger_text||''))}
     </button>`).join('');
 }
 
@@ -1145,7 +1649,7 @@ function updateNext(doScroll = true) {
   if(nb) nb.style.display='block';
   const ntxt = document.getElementById('ncb-txt');
   const ncams = document.getElementById('ncb-cams');
-  if(ntxt) ntxt.textContent = next.trigger_text||next.cue_id;
+  if(ntxt) ntxt.textContent = cueLabel(next);
   if(ncams) ncams.innerHTML = (next.cameras||[]).map(n=>`<span class="cam-chip">C${n}</span>`).join('');
   document.querySelectorAll('.ci.next').forEach(el=>el.classList.remove('next'));
   const el = document.getElementById(`ci-${next.cue_id}`);
@@ -1226,6 +1730,12 @@ function renderScript() {
 
       case 'manual_desc': {
         html += `<div class="p-narrator">⚑ ${esc(block.text)}</div>`;
+        lastChar = null;
+        break;
+      }
+
+      case 'time_desc': {
+        html += `<div class="p-narrator">⏱ ${fmtT(block.at_seconds)}${block.text ? ' · ' + esc(block.text) : ''}</div>`;
         lastChar = null;
         break;
       }
@@ -1364,6 +1874,7 @@ async function sttEnumDevices() {
 
 function sttDeviceChange() {
   sttUpdateCli();
+  if (det.ctx) detOpen();   // il rilevatore segue il dispositivo scelto
   // Avvia VU meter automaticamente quando si seleziona un dispositivo
   sttStartVu();
 }
@@ -1647,15 +2158,42 @@ async function ttsTest() {
 }
 
 async function ttsPregen() {
-  setTTSStatus('Rigenerazione in corso… (può richiedere tempo)', '');
+  setTTSStatus('Pre-generazione in corso… (può richiedere tempo)', '');
   try {
     const r = await fetch(`${S}/api/tts/pregenerate`, {method:'POST'});
     const d = await r.json();
     if(d.ok) {
-      setTTSStatus(`✓ Rigenerati: ${d.generated} | cache: ${d.cached} | errori: ${d.errors}`, 'ok');
+      setTTSStatus(`✓ Generati: ${d.generated} | già pronti: ${d.cached} | errori: ${d.errors}`, 'ok');
       addLog(`TTS pregenerate: ${d.generated} gen, ${d.cached} cache, ${d.errors} err`, 'ok');
     } else setTTSStatus('Errore: '+d.detail, 'err');
   } catch(e) { setTTSStatus('Errore rete','err'); }
+  ttsCacheInfo();
+}
+
+// Quanti audio del copione caricato sono pronti in cache
+async function ttsCacheInfo() {
+  const el = document.getElementById('tts-cache-info');
+  if (!el) return;
+  try {
+    const r = await fetch(`${S}/api/tts/cache`, { cache: 'no-store' }), d = await r.json();
+    if (!d.script_loaded)      { el.textContent = 'Nessun copione caricato'; el.style.color = 'var(--muted)'; return; }
+    if (d.tts === 'disabled')  { el.textContent = 'TTS non configurato sul server'; el.style.color = 'var(--muted)'; return; }
+    el.textContent = `${d.title || 'Copione'}: ${d.ready}/${d.total} audio pronti` +
+                     (d.missing ? ` · ${d.missing} da generare` : '');
+    el.style.color = d.missing ? 'var(--amber)' : 'var(--green)';
+  } catch(e) { el.textContent = '—'; }
+}
+
+async function ttsClearScriptCache() {
+  const title = (status && status.title) || 'il copione caricato';
+  if (!confirm(`Cancellare gli audio generati per "${title}"?\n\nGli altri copioni non vengono toccati.\nPrima dello show andranno pre-generati di nuovo con ⟳ PRE-GENERA.`)) return;
+  setTTSStatus('Cancellazione in corso…', '');
+  try {
+    const r = await fetch(`${S}/api/tts/cache/clear-script`, { method: 'POST' }), d = await r.json();
+    if (r.ok) setTTSStatus(`✓ Cancellati ${d.removed} audio del copione: ora PRE-GENERA`, 'ok');
+    else      setTTSStatus('Errore: ' + (d.detail || r.status), 'err');
+  } catch(e) { setTTSStatus('Errore rete', 'err'); }
+  ttsCacheInfo();
 }
 
 /* ══ SCRIPT LIST + DOWNLOAD ══ */
@@ -1841,6 +2379,116 @@ function fmtUp(s) {
 function buildSettingsPage() {
   buildCamLinks();
   updateSettingsUptime();
+  loadTallyMapping();
+}
+
+/* ══ TALLY ══ */
+const TALLY_CAMS = 5, TALLY_INPUTS = 8;
+const P_TT_ST = { program:'ON AIR', preview:'PRV', off:'OFF', unassigned:'N/A', stale:'—' };
+const P_TT_COL = {
+  program:['#D51F1F','#fff'], preview:['#00A84E','#fff'],
+  off:['','var(--muted)'], unassigned:['#14181c','var(--muted)'], stale:['#2a1414','#ff7b7b']
+};
+
+function buildPrompterTally() {
+  const c = document.getElementById('p-tally-tiles');
+  if (!c) return;
+  c.innerHTML = '';
+  for (let i = 1; i <= TALLY_CAMS; i++) {
+    const t = document.createElement('div');
+    t.id = `ptt${i}`;
+    t.dataset.st = 'off';
+    t.style.cssText = 'flex:1;text-align:center;border:1px solid var(--border);border-radius:3px;padding:4px 0;font-size:9px;letter-spacing:1px;color:var(--muted);';
+    t.innerHTML = `<b style="font-size:12px;">${i}</b><br><span class="ptt-st">OFF</span>`;
+    c.appendChild(t);
+  }
+}
+
+function _tallySrcInfo(source) {
+  return source === 'live'  ? ['● live', 'var(--green)']
+       : source === 'stale' ? ['● stale', 'var(--red)']
+       :                      ['— assente', 'var(--muted)'];
+}
+function _tallyStreamInfo(stream) {
+  return stream === true  ? ['ON AIR', 'var(--red)']
+       : stream === false ? ['idle', 'var(--muted)']
+       :                    ['—', 'var(--muted)'];
+}
+function updateTallyStatus(source, stream, atem) {
+  const [st, sc] = _tallySrcInfo(source);
+  const [wt, wc] = _tallyStreamInfo(stream);
+  const set = (id, t, c) => { const e = document.getElementById(id); if (e) { e.textContent = t; e.style.color = c; } };
+  set('p-tally-src', st, sc);
+  set('p-tally-stream', 'STREAM ' + wt, wc);
+  set('ts-src', st, sc);
+  set('ts-stream', wt, wc);
+  set('ts-atem', atem ? 'connesso' : 'assente', atem ? 'var(--green)' : 'var(--muted)');
+}
+
+function onTally(m) {
+  const cams = m.cameras || {};
+  for (let i = 1; i <= TALLY_CAMS; i++) {
+    const t = document.getElementById(`ptt${i}`);
+    if (!t) continue;
+    const st = cams[String(i)] || 'off';
+    const [bg, fg] = P_TT_COL[st] || P_TT_COL.off;
+    t.dataset.st = st;
+    t.style.background = bg;
+    t.style.color = fg;
+    t.style.borderColor = st === 'stale' ? 'var(--red)' : 'var(--border)';
+    const lbl = t.querySelector('.ptt-st');
+    if (lbl) lbl.textContent = P_TT_ST[st] || st.toUpperCase();
+  }
+  updateTallyStatus(m.source, m.stream, m.atem_connected);
+}
+
+async function loadTallyMapping() {
+  try {
+    const r = await fetch(`${S}/api/tally/mapping`);
+    const d = await r.json();
+    const rows = document.getElementById('tally-map-rows');
+    if (rows) {
+      rows.innerHTML = '';
+      const n = d.cameras || TALLY_CAMS;
+      for (let i = 1; i <= n; i++) {
+        const val = (d.mapping && d.mapping[String(i)]) || i;
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:11px;';
+        row.innerHTML = `<span style="min-width:52px;">CAM ${i}</span>` +
+          `<span style="color:var(--muted);">→ input</span>` +
+          `<input type="number" min="1" max="${TALLY_INPUTS}" value="${val}" id="tmap-${i}" class="inp" style="width:60px;padding:4px 6px;"/>`;
+        rows.appendChild(row);
+      }
+    }
+    updateTallyStatus(d.source, d.stream, d.atem_connected);
+  } catch(e) {
+    const el = document.getElementById('tally-map-status');
+    if (el) { el.textContent = 'Errore caricamento mapping'; el.style.color = 'var(--red)'; }
+  }
+}
+
+async function saveTallyMapping() {
+  const el = document.getElementById('tally-map-status');
+  const mapping = {};
+  for (let i = 1; i <= TALLY_CAMS; i++) {
+    const inp = document.getElementById(`tmap-${i}`);
+    if (inp) mapping[String(i)] = parseInt(inp.value) || i;
+  }
+  try {
+    const r = await fetch(`${S}/api/tally/mapping`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mapping }),
+    });
+    const d = await r.json();
+    if (d.ok) {
+      if (el) { el.textContent = '✓ Mapping salvato'; el.style.color = 'var(--green)'; }
+      addLog('Tally: mapping salvato', 'ok');
+      setTimeout(() => { if (el) el.textContent = ''; }, 2500);
+    }
+  } catch(e) {
+    if (el) { el.textContent = 'Errore salvataggio'; el.style.color = 'var(--red)'; }
+  }
 }
 
 function buildCamLinks() {
