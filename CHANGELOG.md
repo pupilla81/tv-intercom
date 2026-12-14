@@ -36,6 +36,7 @@
   - la dashboard, ricollegandosi, mostra l'avviso del riavvio con le cue saltate
   - il file viene tolto quando si carica un copione STT o si cancella il copione; è escluso da git
 - `POST /api/timeline/start` accetta `lead_ms` (0–10000); l'evento `timeline_started` lo riporta
+- Etichetta accanto al timecode: **ON AIR** grigio a timecode fermo, rosso pieno quando il timecode corre (anche dopo l'ultima cue); IN PAUSA e FERMO in arancione; ARMATO arancione lampeggiante. Sostituisce STT / PRONTO / IN CORSO / CUE FINITE
 - Intestazione della dashboard: niente più testi a capo su schermi stretti (sotto i 1600 px si nasconde "// CONTROL ROOM")
 
 ### Modificato

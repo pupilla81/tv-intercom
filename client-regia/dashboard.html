@@ -61,9 +61,12 @@ body::before {
 
 /* ─── TIMECODE TIMELINE (header, visibile in tutte le schede) ─── */
 .tc-box   { display:flex; align-items:center; gap:10px; }
-.tc-lbl   { font-size:10px; letter-spacing:2px; color:var(--muted); min-width:76px; text-align:right; }
-.tc-lbl.run  { color:var(--green); }
-.tc-lbl.stop { color:var(--amber); }
+.tc-lbl   { display:inline-block; font-size:10px; letter-spacing:2px; color:var(--muted); min-width:88px;
+            text-align:center; padding:3px 6px; border:1px solid transparent; border-radius:2px; }
+.tc-lbl.idle  { border-color:var(--border2); }                          /* ON AIR spento */
+.tc-lbl.onair { background:var(--red); border-color:var(--red); color:#fff; font-weight:bold;
+                box-shadow:0 0 10px rgba(255,51,51,0.45); }             /* ON AIR: il timecode corre */
+.tc-lbl.stop  { color:var(--amber); }
 .tc-val   { font-size:24px; letter-spacing:2px; color:var(--dim); min-width:176px; text-align:center; }
 .tc-val.ready { color:var(--text); }
 .tc-val.run   { color:var(--green); text-shadow:0 0 8px rgba(0,232,122,0.35); }
@@ -74,7 +77,7 @@ body::before {
                  font-size:10px; letter-spacing:1px; padding:4px 8px; cursor:pointer; }
 .tc-fps button.on { background:var(--amber-dim); color:var(--amber); }
 .tc-btn   { padding:5px 12px; }
-.tc-lbl.armed { color:var(--red); animation:blink 1s infinite; }
+.tc-lbl.armed { color:var(--amber); border-color:var(--amber); animation:blink 1s infinite; }
 
 /* ─── RILEVATORE START AUDIO ─── */
 .det-meter { position:relative; height:12px; background:var(--border); border-radius:2px; overflow:hidden; }
@@ -1195,15 +1198,14 @@ function tcLoop() {
 function renderTlControls() {
   const on = tlMode === 'timeline' && !!tl;
   const st = document.getElementById('tc-state');
-  let lbl = 'STT', cls = 'tc-lbl';
-  if (on) {
-    if (!tl.started)           { lbl = det.state === 'armed' ? 'ARMATO' : 'PRONTO';
-                                 if (det.state === 'armed') cls += ' armed'; }
-    else if (tl.stopped)       { lbl = 'FERMO';      cls += ' stop'; }
-    else if (tl.paused)        { lbl = 'IN PAUSA';   cls += ' stop'; }
-    else if (tl.finished)      { lbl = 'CUE FINITE'; cls += ' run'; }
-    else                       { lbl = 'IN CORSO';   cls += ' run'; }
-  }
+  // ON AIR grigio a timecode fermo (anche con copione STT), rosso quando corre,
+  // anche dopo l'ultima cue: lo show continua. Pausa, stop e armato restano scritti.
+  let lbl = 'ON AIR', cls = 'tc-lbl idle';
+  if (on && tl.started) {
+    if (tl.stopped)            { lbl = 'FERMO';    cls = 'tc-lbl stop'; }
+    else if (tl.paused)        { lbl = 'IN PAUSA'; cls = 'tc-lbl stop'; }
+    else                       {                   cls = 'tc-lbl onair'; }
+  } else if (on && det.state === 'armed') { lbl = 'ARMATO'; cls = 'tc-lbl armed'; }
   st.textContent = lbl; st.className = cls;
   const bs = document.getElementById('tl-start'), bp = document.getElementById('tl-stop'),
         bz = document.getElementById('tl-pause');
