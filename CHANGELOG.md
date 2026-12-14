@@ -1,4 +1,6 @@
-## [Non rilasciato] — Etichette camere (`feature/camera-labels`)
+## [0.14.0] - 2026-12-14 — Etichette camere e tally ATEM provato sul mixer
+
+Unita in `main` dal branch `feature/camera-labels`. Il tally ATEM, entrato con la 0.13.0, è stato provato per la prima volta con un ATEM Mini Pro vero: tagli, transizioni AUTO, driver spento e riavvio dell'ATEM (il tally torna da solo appena il mixer è pronto) verificati sui telefoni. Guida al driver: [`docs/tally-atem.md`](docs/tally-atem.md).
 
 ### Aggiunto
 - **Nomi delle camere** (es. "STEADICAM", "PALCO SX") impostabili da SETTINGS → CAMERE — NOMI. Sono solo visualizzazione: il numero resta l'identificativo ovunque (room LiveKit, mappatura tally, `[CAMx:]` nei copioni, link `?cam=N`), quindi un copione resta valido anche se i nomi cambiano da uno show all'altro

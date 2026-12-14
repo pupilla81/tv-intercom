@@ -43,7 +43,7 @@ python tally_atem.py --atem 192.168.2.85 --server wss://indirizzo-del-tuo-server
 ```
 In dashboard, SETTINGS → TALLY, la sorgente passa a "live".
 
-Se l'ATEM non risponde o la connessione si interrompe, il driver riprova da solo. Se il driver viene chiuso, entro circa 5 secondi i telefoni mostrano "TALLY ASSENTE": l'operatore non vede mai un falso "non sei in onda".
+Se l'ATEM non risponde o la connessione si interrompe, il driver riprova da solo: spegnendo e riaccendendo il mixer, il tally torna appena l'ATEM è pronto, senza toccare il driver. Se il driver viene chiuso, entro circa 5 secondi i telefoni mostrano "TALLY ASSENTE": l'operatore non vede mai un falso "non sei in onda".
 
 ### Opzioni
 
