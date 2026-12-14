@@ -26,3 +26,7 @@ venv/
 # Ignora tutti i file di log, mantieni la cartella
 *.log
 *.log.*
+
+# Stato della timeline in corso (ripristino dopo un riavvio del server)
+server/timeline_state.json
+server/timeline_state.tmp

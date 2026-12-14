@@ -197,6 +197,58 @@ class TimelineEngine:
         self._history.clear()
 
     # ------------------------------------------------------------------
+    # Persistenza (riavvio del server a metà show)
+    # ------------------------------------------------------------------
+    def snapshot(self) -> dict:
+        """Stato da salvare su disco. Il riferimento è l'orologio di sistema
+        (started_at, epoch): il monotonic non sopravvive a un riavvio."""
+        return {
+            "started": self.started,
+            "started_at": self._started_at,
+            "elapsed": self.elapsed,
+            "paused": self.paused,
+            "stopped": self.stopped,
+            "finished": self.finished,
+            "fired": [c.cue_id for c in self.cues if c.fired],
+        }
+
+    def restore(self, snap: dict) -> list[str]:
+        """Riprende da uno snapshot dopo un riavvio. Se la timeline correva,
+        il tempo trascorso a server spento viene contato. Le cue scadute nel
+        frattempo sono segnate come uscite senza inviarle (una cue persa non ha
+        più validità). Ritorna i loro id."""
+        fired = set(snap.get("fired") or [])
+        for c in self.cues:
+            if c.cue_id in fired:
+                c.fired = True
+        if not snap.get("started"):
+            return []
+        now = self._clock()
+        if snap.get("stopped") or snap.get("paused") or not snap.get("started_at"):
+            elapsed = max(0.0, float(snap.get("elapsed") or 0.0))
+        else:
+            elapsed = max(0.0, time.time() - float(snap["started_at"]))
+        self._t0 = now - elapsed
+        self._started_at = time.time() - elapsed
+        self._stopped_at = now if snap.get("stopped") else None
+        self._paused_at = now if (snap.get("paused") and not snap.get("stopped")) else None
+        self.finished = bool(snap.get("finished"))
+        missed = []
+        for c in self.cues:
+            if not c.fired and c.trigger.at_seconds <= elapsed:
+                c.fired = True
+                missed.append(c.cue_id)
+        if self.clock_running:
+            if self.next_cue is not None:
+                self._task = asyncio.get_running_loop().create_task(self._run())
+            else:
+                self.finished = True
+        stato = "FERMA" if self.stopped else "IN PAUSA" if self.paused else "IN CORSO"
+        log.info(f"⏱ Timeline RIPRISTINATA {stato} a {format_seconds(elapsed)} | "
+                 f"cue saltate durante il riavvio: {len(missed)}")
+        return missed
+
+    # ------------------------------------------------------------------
     # Loop
     # ------------------------------------------------------------------
     async def _run(self) -> None:

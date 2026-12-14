@@ -30,6 +30,11 @@
   - ARMA / DISARMA: armabile solo con la timeline PRONTA; dopo lo start si disarma da solo, dopo un RESET va riarmato a mano; lo stato ARMATO compare anche nella barra in alto
   - T0 coincide con l'inizio reale del suono: il browser manda `lead_ms` (tempo dall'inizio del suono + metà del tempo di rete + correzione manuale) e il server anticipa T0 di tanto
   - impostazioni ricordate dal browser
+- **Ripresa dopo un riavvio del server (T0 persistito)**: copione attivo e stato della timeline sono salvati in `server/timeline_state.json` a ogni cambio (caricamento, start, pausa, ripresa, stop, reset, cue uscita o saltata)
+  - all'avvio il server ricarica il copione e riprende la timeline: in corso conta anche il tempo a server spento, in pausa e fermata restano tali
+  - le cue scadute mentre il server era spento sono segnate come uscite senza inviarle (una cue persa non ha più validità) e vengono elencate nel log
+  - la dashboard, ricollegandosi, mostra l'avviso del riavvio con le cue saltate
+  - il file viene tolto quando si carica un copione STT o si cancella il copione; è escluso da git
 - `POST /api/timeline/start` accetta `lead_ms` (0–10000); l'evento `timeline_started` lo riporta
 - Intestazione della dashboard: niente più testi a capo su schermi stretti (sotto i 1600 px si nasconde "// CONTROL ROOM")
 

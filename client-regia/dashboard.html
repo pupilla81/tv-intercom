@@ -1005,6 +1005,11 @@ function onMsg(m) {
       camsOnline = new Set(m.cameras_online||[]);
       updateCams();
       setTimeline(m.mode||'stt', m.timeline||null, true);
+      if (m.timeline_restored && m.timeline_restored.ago < 600) {
+        const miss = m.timeline_restored.missed || [];
+        addLog(`♻ Il server si è riavviato: timeline ripresa dal punto giusto` +
+               (miss.length ? ` (cue saltate durante il riavvio: ${miss.join(', ')})` : ''), 'warn');
+      }
       if(m.script_loaded) { led('sc','on','COPIONE'); pollStatus(); loadCues(); }
       break;
     case 'timeline_started':
