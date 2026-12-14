@@ -36,6 +36,8 @@
   - la dashboard, ricollegandosi, mostra l'avviso del riavvio con le cue saltate
   - il file viene tolto quando si carica un copione STT o si cancella il copione; è escluso da git
 - `POST /api/timeline/start` accetta `lead_ms` (0–10000); l'evento `timeline_started` lo riporta
+- **Svuota cache audio del copione** in SETTINGS → TTS: cancella (memoria e disco) gli audio generati per il copione caricato, con conferma; gli altri copioni non vengono toccati. Serve a rifare le voci dopo un cambio di voce o di parametri. Riga di stato "N/M audio pronti" del copione caricato. Endpoint `GET /api/tts/cache` e `POST /api/tts/cache/clear-script`, evento regia `tts_cache_cleared`
+- Il pulsante **⟳ RIGENERA** diventa **⟳ PRE-GENERA**: genera solo gli audio mancanti (era già così, ma il nome faceva pensare a una rigenerazione completa)
 - Etichetta accanto al timecode: **ON AIR** grigio a timecode fermo, rosso pieno quando il timecode corre (anche dopo l'ultima cue); IN PAUSA e FERMO in arancione; ARMATO arancione lampeggiante. Sostituisce STT / PRONTO / IN CORSO / CUE FINITE
 - Intestazione della dashboard: niente più testi a capo su schermi stretti (sotto i 1600 px si nasconde "// CONTROL ROOM")
 

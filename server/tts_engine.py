@@ -160,6 +160,34 @@ class TTSEngine:
             "missing_cues": missing_cues,
         }
 
+    def clear_for_cues(self, cues: list) -> int:
+        """
+        Cancella dalla cache (memoria e disco) gli audio TTS delle istruzioni
+        di questi cue: serve a rigenerarli dopo un cambio di voce o di parametri.
+        Gli audio degli altri copioni restano (salvo testi identici, che si
+        rigenerano alla pre-generazione). Ritorna il numero di file cancellati.
+        """
+        removed = 0
+        seen = set()
+        for cue in cues:
+            for instr in cue.instructions:
+                if not instr.text:
+                    continue
+                h = self._text_hash(instr.text)
+                if h in seen:
+                    continue
+                seen.add(h)
+                self._cache.pop(h, None)
+                f = self._cache_path(h)
+                if f.exists():
+                    try:
+                        f.unlink()
+                        removed += 1
+                    except OSError as e:
+                        log.warning(f"Cache TTS: impossibile cancellare {f.name}: {e}")
+        log.info(f"Cache TTS del copione svuotata: {removed} file cancellati")
+        return removed
+
     def pregenerate_all(self, cues: list) -> dict[str, int]:
         """
         Pre-genera tutti gli audio per tutti i cue del copione.

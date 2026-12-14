@@ -1130,6 +1130,30 @@ async def api_tts_pregenerate():
     log.info(f"TTS pregenerate completato: {stats}")
     return {"ok": True, **stats}
 
+@app.get("/api/tts/cache")
+async def api_tts_cache():
+    """Stato della cache audio per il copione caricato (sola lettura)."""
+    if not state.script_loaded:
+        return {"script_loaded": False}
+    return {"script_loaded": True, "title": state.metadata.get("title", ""),
+            **_tts_cache_info(state.all_cues)}
+
+@app.post("/api/tts/cache/clear-script")
+async def api_tts_cache_clear_script():
+    """Cancella gli audio TTS generati per il copione caricato (memoria e disco).
+    Poi vanno pre-generati di nuovo con /api/tts/pregenerate."""
+    if not state.tts:
+        raise HTTPException(status_code=400, detail="TTS non configurato")
+    if not state.script_loaded or not state.all_cues:
+        raise HTTPException(status_code=400, detail="Nessun copione caricato")
+    loop = asyncio.get_event_loop()
+    removed = await loop.run_in_executor(None, state.tts.clear_for_cues, state.all_cues)
+    title = state.metadata.get("title", "")
+    log.info(f"🗑 Cache TTS del copione '{title}' svuotata dalla dashboard: {removed} file")
+    info = _tts_cache_info(state.all_cues)
+    await notify_directors({"type": "tts_cache_cleared", "removed": removed, "title": title})
+    return {"ok": True, "removed": removed, "tts_cache": info}
+
 class ConvertScriptRequest(BaseModel):
     text: str
     title: str = ""

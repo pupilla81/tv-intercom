@@ -901,9 +901,15 @@ input[type=range].sl::-webkit-slider-thumb {
       <div class="brow">
         <button class="btn a" onclick="ttsSave()" title="Applica voce e parametri al server">APPLICA</button>
         <button class="btn" onclick="ttsTest()" title="Riproduci audio di test con le impostazioni attuali">▶ TEST</button>
-        <button class="btn g" onclick="ttsPregen()" title="Rigenera tutti gli audio TTS con la config attuale">⟳ RIGENERA</button>
+        <button class="btn g" onclick="ttsPregen()" title="Genera gli audio che mancano per il copione caricato; quelli già pronti restano. Per rifarli tutti: prima SVUOTA CACHE DEL COPIONE">⟳ PRE-GENERA</button>
       </div>
       <div id="tts-status" style="font-size:9px;padding:4px 13px;color:var(--muted);min-height:18px;letter-spacing:1px;"></div>
+      <div style="padding:8px 13px 12px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:7px;">
+        <div class="flbl" style="margin:0">CACHE AUDIO DEL COPIONE</div>
+        <div id="tts-cache-info" style="font-size:10px;letter-spacing:1px;color:var(--muted);">—</div>
+        <button class="btn r w" onclick="ttsClearScriptCache()"
+          title="Cancella gli audio generati per il copione caricato, per rifarli dopo un cambio di voce o di parametri. Gli altri copioni non vengono toccati">🗑 SVUOTA CACHE DEL COPIONE</button>
+      </div>
     </div>
 
     <!-- Link utili -->
@@ -990,7 +996,7 @@ function sw(t) {
     document.getElementById('tab-'+x).classList.toggle('active', x===t);
     document.getElementById('pane-'+x).classList.toggle('active', x===t);
   });
-  if (t === 'settings') buildSettingsPage();
+  if (t === 'settings') { buildSettingsPage(); ttsCacheInfo(); }
 }
 
 /* ══ WEBSOCKET ══ */
@@ -1031,6 +1037,9 @@ function onMsg(m) {
       setTimeline('timeline', m, true);
       addLog(`⏱ Timeline RIPRESA a ${fmtTC(m.elapsed||0, tcFps)} (pausa di ${m.pause_seconds}s)`,'ok');
       pollStatus(); break;
+    case 'tts_cache_cleared':
+      addLog(`🗑 Cache audio di "${m.title}" svuotata: ${m.removed} file`, 'warn');
+      ttsCacheInfo(); break;
     case 'timeline_finished':
       setTimeline('timeline', m, true);
       addLog('⏱ Tutte le cue a tempo sono uscite (il timecode continua)','ok'); break;
@@ -1049,7 +1058,7 @@ function onMsg(m) {
       markFired(m.cue_id);
       break;
     case 'script_loaded':
-      led('sc','on','COPIONE'); pollStatus(); loadCues();
+      led('sc','on','COPIONE'); pollStatus(); loadCues(); ttsCacheInfo();
       toast(`Copione: ${m.metadata?.title||''}`, 'g'); break;
     case 'stt_started':
       led('stt','on','STT');
@@ -2149,15 +2158,42 @@ async function ttsTest() {
 }
 
 async function ttsPregen() {
-  setTTSStatus('Rigenerazione in corso… (può richiedere tempo)', '');
+  setTTSStatus('Pre-generazione in corso… (può richiedere tempo)', '');
   try {
     const r = await fetch(`${S}/api/tts/pregenerate`, {method:'POST'});
     const d = await r.json();
     if(d.ok) {
-      setTTSStatus(`✓ Rigenerati: ${d.generated} | cache: ${d.cached} | errori: ${d.errors}`, 'ok');
+      setTTSStatus(`✓ Generati: ${d.generated} | già pronti: ${d.cached} | errori: ${d.errors}`, 'ok');
       addLog(`TTS pregenerate: ${d.generated} gen, ${d.cached} cache, ${d.errors} err`, 'ok');
     } else setTTSStatus('Errore: '+d.detail, 'err');
   } catch(e) { setTTSStatus('Errore rete','err'); }
+  ttsCacheInfo();
+}
+
+// Quanti audio del copione caricato sono pronti in cache
+async function ttsCacheInfo() {
+  const el = document.getElementById('tts-cache-info');
+  if (!el) return;
+  try {
+    const r = await fetch(`${S}/api/tts/cache`, { cache: 'no-store' }), d = await r.json();
+    if (!d.script_loaded)      { el.textContent = 'Nessun copione caricato'; el.style.color = 'var(--muted)'; return; }
+    if (d.tts === 'disabled')  { el.textContent = 'TTS non configurato sul server'; el.style.color = 'var(--muted)'; return; }
+    el.textContent = `${d.title || 'Copione'}: ${d.ready}/${d.total} audio pronti` +
+                     (d.missing ? ` · ${d.missing} da generare` : '');
+    el.style.color = d.missing ? 'var(--amber)' : 'var(--green)';
+  } catch(e) { el.textContent = '—'; }
+}
+
+async function ttsClearScriptCache() {
+  const title = (status && status.title) || 'il copione caricato';
+  if (!confirm(`Cancellare gli audio generati per "${title}"?\n\nGli altri copioni non vengono toccati.\nPrima dello show andranno pre-generati di nuovo con ⟳ PRE-GENERA.`)) return;
+  setTTSStatus('Cancellazione in corso…', '');
+  try {
+    const r = await fetch(`${S}/api/tts/cache/clear-script`, { method: 'POST' }), d = await r.json();
+    if (r.ok) setTTSStatus(`✓ Cancellati ${d.removed} audio del copione: ora PRE-GENERA`, 'ok');
+    else      setTTSStatus('Errore: ' + (d.detail || r.status), 'err');
+  } catch(e) { setTTSStatus('Errore rete', 'err'); }
+  ttsCacheInfo();
 }
 
 /* ══ SCRIPT LIST + DOWNLOAD ══ */
