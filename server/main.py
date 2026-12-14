@@ -31,6 +31,7 @@ from script_parser import (load_script, parse_script_data, get_auto_cues, get_ma
 from cue_engine import CueEngine, FiredCue
 from timeline_engine import TimelineEngine
 from tts_engine import TTSEngine
+import httpx
 
 # API key ElevenLabs — impostala come variabile d'ambiente:
 #   Windows: set ELEVENLABS_API_KEY=la-tua-key
@@ -1336,11 +1337,32 @@ class STTStartRequest(BaseModel):
 
 @app.get("/api/stt/token")
 async def api_stt_token():
-    """Restituisce la API key Deepgram per lo STT nel browser."""
-    key = os.environ.get("DEEPGRAM_API_KEY", "")
+    """Token Deepgram temporaneo per lo STT nel browser.
+
+    La API key resta sul server: il browser riceve un JWT valido 30 s
+    (POST /v1/auth/grant), che serve solo ad aprire il WebSocket; la
+    connessione resta aperta anche dopo la scadenza. La key deve avere
+    ruolo Member o superiore.
+    """
+    key = os.environ.get("DEEPGRAM_API_KEY", "").strip()
     if not key:
         raise HTTPException(status_code=503, detail="DEEPGRAM_API_KEY non configurata sul server")
-    return {"api_key": key}
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            r = await client.post(
+                "https://api.deepgram.com/v1/auth/grant",
+                headers={"Authorization": f"Token {key}"},
+                json={"ttl_seconds": 30},
+            )
+    except httpx.HTTPError as e:
+        log.error(f"Deepgram auth/grant non raggiungibile: {e}")
+        raise HTTPException(status_code=502, detail="Deepgram non raggiungibile")
+    if r.status_code != 200:
+        log.error(f"Deepgram auth/grant HTTP {r.status_code}: {r.text[:200]}")
+        raise HTTPException(status_code=502,
+                            detail=f"Deepgram ha rifiutato la richiesta di token (HTTP {r.status_code})")
+    data = r.json()
+    return {"access_token": data["access_token"], "expires_in": data.get("expires_in", 30)}
 
 @app.post("/api/stt/start")
 async def api_stt_start(req: STTStartRequest):
