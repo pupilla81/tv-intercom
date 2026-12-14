@@ -34,6 +34,8 @@
     .cam-number { font-size: 52px; font-weight: bold; letter-spacing: 2px; line-height: 1; }
     .cam-number.connected { color: var(--accent); }
     .cam-number.disconnected { color: var(--muted); }
+    .cam-name { font-size: 16px; font-weight: bold; letter-spacing: 4px; color: var(--text); margin-top: 6px; }
+    .cam-name:empty { display: none; }
     .status-bar { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; width: 100%; }
     .badge { display: flex; align-items: center; gap: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 5px 12px; font-size: 11px; letter-spacing: 1px; }
     .dot { width: 7px; height: 7px; border-radius: 50%; }
@@ -104,6 +106,7 @@
   <div class="header">
     <div class="cam-label">CAMERA</div>
     <div class="cam-number disconnected" id="camNumber">—</div>
+    <div class="cam-name" id="camName"></div>
   </div>
 
   <div class="status-bar">
@@ -148,7 +151,26 @@ const WS_URL       = `${WS_PROTOCOL}://${SERVER_HOST}/ws/camera/${CAMERA_ID}`;
 
 document.getElementById("camNumber").textContent = CAMERA_ID;
 document.getElementById("camNumber").classList.replace("disconnected", "connected");
-document.getElementById("camLabelUnlock").textContent = "CAMERA " + CAMERA_ID;
+
+// Nome della camera (da SETTINGS in dashboard): solo visualizzazione, il numero resta l'identificativo
+let camName = "";
+try { camName = localStorage.getItem(`cam_label_${CAMERA_ID}`) || ""; } catch (e) {}
+function camLabel() { return camName ? `${CAMERA_ID} · ${camName}` : `CAM ${CAMERA_ID}`; }
+
+function applyCamName(name) {
+  camName = (name || "").trim();
+  try {
+    if (camName) localStorage.setItem(`cam_label_${CAMERA_ID}`, camName);
+    else localStorage.removeItem(`cam_label_${CAMERA_ID}`);
+  } catch (e) {}
+  document.getElementById("camName").textContent = camName;
+  document.getElementById("camLabelUnlock").textContent =
+    camName ? `${CAMERA_ID} · ${camName}` : `CAMERA ${CAMERA_ID}`;
+  if ('mediaSession' in navigator && navigator.mediaSession.metadata) {
+    navigator.mediaSession.metadata.title = `TV Intercom — ${camLabel()}`;
+  }
+}
+applyCamName(camName);
 
 // ---------------------------------------------------------------------------
 // Stato
@@ -208,7 +230,7 @@ function setupMediaSession() {
   if (!('mediaSession' in navigator)) return;
   try {
     navigator.mediaSession.metadata = new MediaMetadata({
-      title:  `TV Intercom — CAM ${CAMERA_ID}`,
+      title:  `TV Intercom — ${camLabel()}`,
       artist: 'In servizio',
       album:  'TV Intercom',
     });
@@ -319,7 +341,7 @@ function connect() {
 
   ws.onopen = () => {
     setConnected(true);
-    addLog(`Connesso — CAM ${CAMERA_ID}`, "ok");
+    addLog(`Connesso — ${camLabel()}`, "ok");
     startHeartbeat();
   };
 
@@ -354,6 +376,9 @@ function connect() {
         updateInstruction(msg.text, msg.cue_id);
         document.getElementById("instrBox").classList.add("flash");
         addLog(`▶ ${msg.cue_id}`, "ok");
+      } else if (msg.type === "camera_label") {
+        if ((msg.label || "") !== camName) addLog(msg.label ? `Nome camera: ${msg.label}` : "Nome camera rimosso", "ok");
+        applyCamName(msg.label);
       }
       // pong — nessuna azione
 

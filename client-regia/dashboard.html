@@ -195,6 +195,8 @@ body::before {
 .ctile.online::before { background:var(--green); box-shadow:0 0 5px var(--green); }
 .ct-id { font-family:var(--sans); font-size:19px; font-weight:700; color:var(--muted); line-height:1; letter-spacing:1px; } /* era 18px */
 .ctile.online .ct-id { color:var(--white); }
+.ct-name { font-size:10px; font-weight:bold; letter-spacing:2px; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.ct-name:empty { display:none; }
 .ct-st { font-size:9px; letter-spacing:3px; color:var(--muted); } /* era 8px */
 .ctile.online .ct-st { color:var(--green); }
 .ct-cue { font-size:10px; color:var(--blue); min-height:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } /* era 9px */
@@ -414,7 +416,7 @@ input[type=range].sl::-webkit-slider-thumb {
 .ncb { padding:11px 13px; background:var(--surface); border-bottom:1px solid var(--border); flex-shrink:0; }
 .ncb-lbl { font-size:9px; letter-spacing:2px; color:var(--muted); margin-bottom:4px; } /* era 8px */
 .ncb-txt { font-size:12px; color:var(--amber); line-height:1.5; } /* era 11px */
-.ncb-cams { display:flex; gap:3px; margin-top:5px; }
+.ncb-cams { display:flex; flex-wrap:wrap; gap:3px; margin-top:5px; }
 
 .cue-list { flex:1; overflow-y:auto; }
 .ci {
@@ -431,7 +433,7 @@ input[type=range].sl::-webkit-slider-thumb {
 .ci-type.manual{ background:var(--amber-dim); color:var(--amber); }
 .ci-type.fired { background:var(--green-dim); color:var(--green); }
 .ci-trigger { font-size:10px; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.ci-cams { display:flex; gap:3px; margin-top:2px; }
+.ci-cams { display:flex; flex-wrap:wrap; gap:3px; margin-top:2px; }
 .cam-chip { font-size:8px; letter-spacing:1px; padding:2px 5px; border-radius:2px; background:var(--surface); border:1px solid var(--border2); color:var(--muted); }
 .fire-btn {
   width:100%; margin-top:3px; padding:4px;
@@ -847,6 +849,21 @@ input[type=range].sl::-webkit-slider-thumb {
       </div>
     </div>
 
+    <!-- ── NOMI CAMERE ── -->
+    <div class="sec" style="border-radius:4px;overflow:hidden;margin-bottom:16px;">
+      <div class="sec-h">🏷️ CAMERE — NOMI</div>
+      <div class="sec-b" style="display:flex;flex-direction:column;gap:10px;">
+        <div style="font-size:9px;color:var(--muted);letter-spacing:0;">
+          Solo visualizzazione: nei copioni, nei link e nella mappatura tally resta il numero.
+          Massimo 12 caratteri, vuoto = solo numero.
+        </div>
+        <div id="cam-label-rows" style="display:flex;flex-direction:column;gap:6px;"></div>
+        <button class="btn a w" onclick="saveCamLabels()"
+          title="Salva i nomi sul server: regia, intercom-board e operatori si aggiornano subito">SALVA NOMI</button>
+        <div id="cam-label-status" style="font-size:9px;color:var(--muted);min-height:14px;letter-spacing:1px;"></div>
+      </div>
+    </div>
+
     <!-- ── TALLY ── -->
     <div class="sec" style="border-radius:4px;overflow:hidden;margin-bottom:16px;">
       <div class="sec-h">📺 TALLY — MAPPING &amp; STATO</div>
@@ -969,6 +986,7 @@ const S = window.location.origin;
 let ws = null, wsRt = null;
 let cues = [], status = {};
 let camsOnline = new Set();
+let camLabels = {};   // "2" -> "STEADICAM" (da SETTINGS, solo visualizzazione)
 let autoScroll = true;
 
 /* ══ INIT ══ */
@@ -1011,6 +1029,7 @@ function connectWS() {
 function onMsg(m) {
   switch(m.type) {
     case 'init':
+      if (m.camera_labels) setCamLabels(m.camera_labels);
       camsOnline = new Set(m.cameras_online||[]);
       updateCams();
       setTimeline(m.mode||'stt', m.timeline||null, true);
@@ -1045,10 +1064,12 @@ function onMsg(m) {
       addLog('⏱ Tutte le cue a tempo sono uscite (il timecode continua)','ok'); break;
     case 'camera_connected':
       camsOnline = new Set(m.cameras_online||[]);
-      updateCams(); addLog(`CAM ${m.camera} connessa`,'ok'); break;
+      updateCams(); addLog(`${camLabel(m.camera)} connessa`,'ok'); break;
     case 'camera_disconnected':
       camsOnline = new Set(m.cameras_online||[]);
-      updateCams(); addLog(`CAM ${m.camera} disconnessa`,'warn'); break;
+      updateCams(); addLog(`${camLabel(m.camera)} disconnessa`,'warn'); break;
+    case 'camera_labels':
+      setCamLabels(m.labels); break;
     case 'tally':
       onTally(m); break;
     case 'cue_fired':
@@ -1119,7 +1140,7 @@ function updatePrompterSTT(active, text) {
 }
 
 function onCueFired(m) {
-  addLog(`🔔 CUE ${m.cue_id} conf:${Math.round(m.confidence*100)}% cam:${m.cameras?.join(',')||'?'}`, 'warn');
+  addLog(`🔔 CUE ${m.cue_id} conf:${Math.round(m.confidence*100)}% cam:${m.cameras?.map(camLabel).join(', ')||'?'}`, 'warn');
   (m.cameras||[]).forEach(c => {
     const el = document.getElementById(`ct-cue-${c}`);
     if(el) el.textContent = m.cue_id;
@@ -1504,6 +1525,7 @@ function buildCamGrid() {
   for(let i=1;i<=5;i++) g.innerHTML += `
     <div class="ctile" id="ct-${i}">
       <div class="ct-id">CAM ${i}</div>
+      <div class="ct-name" data-camname="${i}">${esc(camName(i))}</div>
       <div class="ct-st" id="ct-st-${i}">OFFLINE</div>
       <div class="ct-cue" id="ct-cue-${i}">—</div>
     </div>`;
@@ -1514,7 +1536,7 @@ function buildCamGrid() {
     const pill = document.createElement('div');
     pill.className = 'cbpill';
     pill.id = `cb-${i}`;
-    pill.innerHTML = `<span class="cbdot"></span>CAM ${i}`;
+    pill.innerHTML = `<span class="cbdot"></span><span data-camlabel="${i}">${esc(camLabel(i))}</span>`;
     bar.insertBefore(pill, sep);
   }
 }
@@ -1562,7 +1584,7 @@ function renderCueList() {
   l.innerHTML = cues.map(c => {
     const tp = c.type==='line'?'auto':(c.type==='time'?'time':'manual');
     const fired = c.fired;
-    const cams = (c.cameras||[]).map(n=>`<span class="cam-chip">C${n}</span>`).join('');
+    const cams = (c.cameras||[]).map(n=>camChipHtml(n)).join('');
     const lbl = cueLabel(c);
     const trig = lbl.length>34 ? lbl.slice(0,31)+'…' : lbl;
     const btns = !fired ? `
@@ -1650,7 +1672,7 @@ function updateNext(doScroll = true) {
   const ntxt = document.getElementById('ncb-txt');
   const ncams = document.getElementById('ncb-cams');
   if(ntxt) ntxt.textContent = cueLabel(next);
-  if(ncams) ncams.innerHTML = (next.cameras||[]).map(n=>`<span class="cam-chip">C${n}</span>`).join('');
+  if(ncams) ncams.innerHTML = (next.cameras||[]).map(n=>camChipHtml(n)).join('');
   document.querySelectorAll('.ci.next').forEach(el=>el.classList.remove('next'));
   const el = document.getElementById(`ci-${next.cue_id}`);
   if(el) {
@@ -1745,7 +1767,7 @@ function renderScript() {
         const fired    = block.fired;
         const cls      = `p-cue ${isManual ? 'manual' : 'auto'} ${fired ? 'fired' : ''}`;
         const cams     = (block.cameras || []).map(n =>
-          `<span class="p-cue-cam">CAM ${n}</span>`
+          `<span class="p-cue-cam" data-camlabel="${n}">${esc(camLabel(n))}</span>`
         ).join('');
         const instrs   = (block.instructions || []).map(i =>
           `<span style="font-size:9px;color:var(--muted);letter-spacing:0">${i.text}</span>`
@@ -1787,6 +1809,76 @@ function updateFiredInPrompter() {
 }
 
 function esc(t) { return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+/* ══ NOMI CAMERE ══
+   Il numero resta l'identificativo ovunque; il nome è solo visualizzazione.
+   Gli elementi con data-camlabel / data-camchip / data-camname si aggiornano
+   in place quando i nomi cambiano, senza ridisegnare liste e prompter. */
+function camName(n)  { return camLabels[String(n)] || ''; }
+function camLabel(n) { const t = camName(n); return t ? `${n} · ${t}` : `CAM ${n}`; }
+function camChip(n)  { const t = camName(n); return t ? `${n}·${t}` : `C${n}`; }
+function camChipHtml(n, cls = 'cam-chip') {
+  return `<span class="${cls}" data-camchip="${n}" title="${esc(camLabel(n))}">${esc(camChip(n))}</span>`;
+}
+function setCamLabels(labels) {
+  camLabels = labels || {};
+  document.querySelectorAll('[data-camlabel]').forEach(el => { el.textContent = camLabel(el.dataset.camlabel); el.title = camLabel(el.dataset.camlabel); });
+  document.querySelectorAll('[data-camchip]').forEach(el => { el.textContent = camChip(el.dataset.camchip); el.title = camLabel(el.dataset.camchip); });
+  document.querySelectorAll('[data-camname]').forEach(el => { el.textContent = camName(el.dataset.camname); });
+  document.querySelectorAll('[data-camtitle]').forEach(el => { el.title = camLabel(el.dataset.camtitle); });
+  fillCamLabelInputs();
+}
+function buildCamLabelRows() {
+  const rows = document.getElementById('cam-label-rows');
+  if (!rows || rows.children.length) return;
+  for (let i = 1; i <= 5; i++) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:11px;';
+    row.innerHTML = `<span style="min-width:52px;">CAM ${i}</span>` +
+      `<input type="text" maxlength="12" id="clab-${i}" class="inp" placeholder="es. STEADICAM" ` +
+      `style="flex:1;padding:4px 6px;text-transform:uppercase;letter-spacing:1px;" ` +
+      `onkeydown="if(event.key==='Enter') saveCamLabels()"/>`;
+    rows.appendChild(row);
+  }
+  fillCamLabelInputs(true);
+}
+function fillCamLabelInputs(force = false) {
+  for (let i = 1; i <= 5; i++) {
+    const inp = document.getElementById(`clab-${i}`);
+    // Non sovrascrivere un campo che si sta modificando
+    if (inp && (force || document.activeElement !== inp)) inp.value = camName(i);
+  }
+}
+async function loadCamLabels() {
+  try {
+    const r = await fetch(`${S}/api/cameras/labels`, { cache: 'no-store' });
+    if (r.ok) setCamLabels((await r.json()).labels);
+  } catch (e) {}
+}
+async function saveCamLabels() {
+  const el = document.getElementById('cam-label-status');
+  const labels = {};
+  for (let i = 1; i <= 5; i++) {
+    const inp = document.getElementById(`clab-${i}`);
+    if (inp) labels[String(i)] = inp.value;
+  }
+  try {
+    const r = await fetch(`${S}/api/cameras/labels`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ labels }),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || r.status);
+    setCamLabels(d.labels);
+    fillCamLabelInputs(true);
+    if (el) { el.textContent = '✓ Nomi salvati'; el.style.color = 'var(--green)'; }
+    addLog('Nomi camere salvati', 'ok');
+    setTimeout(() => { if (el) el.textContent = ''; }, 2500);
+  } catch (e) {
+    if (el) { el.textContent = 'Errore salvataggio: ' + e.message; el.style.color = 'var(--red)'; }
+  }
+}
 
 function scrollToActive() {
   const next = cues.find(c=>!c.fired);
@@ -2378,6 +2470,8 @@ function fmtUp(s) {
 /* ══ SETTINGS ══ */
 function buildSettingsPage() {
   buildCamLinks();
+  buildCamLabelRows();
+  loadCamLabels();
   updateSettingsUptime();
   loadTallyMapping();
 }
@@ -2398,6 +2492,8 @@ function buildPrompterTally() {
     const t = document.createElement('div');
     t.id = `ptt${i}`;
     t.dataset.st = 'off';
+    t.dataset.camtitle = i;
+    t.title = camLabel(i);
     t.style.cssText = 'flex:1;text-align:center;border:1px solid var(--border);border-radius:3px;padding:4px 0;font-size:9px;letter-spacing:1px;color:var(--muted);';
     t.innerHTML = `<b style="font-size:12px;">${i}</b><br><span class="ptt-st">OFF</span>`;
     c.appendChild(t);
@@ -2454,7 +2550,7 @@ async function loadTallyMapping() {
         const val = (d.mapping && d.mapping[String(i)]) || i;
         const row = document.createElement('div');
         row.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:11px;';
-        row.innerHTML = `<span style="min-width:52px;">CAM ${i}</span>` +
+        row.innerHTML = `<span style="display:inline-block;width:120px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" data-camlabel="${i}">${esc(camLabel(i))}</span>` +
           `<span style="color:var(--muted);">→ input</span>` +
           `<input type="number" min="1" max="${TALLY_INPUTS}" value="${val}" id="tmap-${i}" class="inp" style="width:60px;padding:4px 6px;"/>`;
         rows.appendChild(row);
@@ -2500,14 +2596,14 @@ function buildCamLinks() {
     const row = document.createElement('div');
     row.style.cssText = 'display:flex;align-items:center;gap:8px;';
     row.innerHTML = `
-      <div style="font-size:10px;color:var(--text);min-width:50px;letter-spacing:1px;">CAM ${i}</div>
+      <div style="font-size:10px;color:var(--text);width:110px;flex-shrink:0;letter-spacing:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" data-camlabel="${i}">${esc(camLabel(i))}</div>
       <div style="flex:1;font-size:9px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;
         white-space:nowrap;background:var(--bg);border:1px solid var(--border);
         border-radius:3px;padding:5px 8px;">${url}</div>
       <button class="btn" style="padding:4px 8px;font-size:9px;flex-shrink:0;"
         onclick="copyText('${url}',this)" title="Copia link negli appunti">📋</button>
       <button class="btn" style="padding:4px 8px;font-size:9px;flex-shrink:0;"
-        onclick="window.open('${url}','_blank')" title="Apri PWA operatore CAM ${i}">↗</button>
+        onclick="window.open('${url}','_blank')" title="Apri PWA operatore">↗</button>
     `;
     container.appendChild(row);
   }
@@ -2521,7 +2617,7 @@ function buildCamLinks() {
     const row = document.createElement('div');
     row.style.cssText = 'display:flex;align-items:center;gap:8px;';
     row.innerHTML = `
-      <div style="font-size:10px;color:var(--muted);min-width:50px;letter-spacing:1px;">CAM ${i}</div>
+      <div style="font-size:10px;color:var(--muted);width:110px;flex-shrink:0;letter-spacing:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" data-camlabel="${i}">${esc(camLabel(i))}</div>
       <div style="flex:1;font-size:9px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;
         white-space:nowrap;background:var(--bg);border:1px solid var(--border);
         border-radius:3px;padding:5px 8px;">${url}</div>

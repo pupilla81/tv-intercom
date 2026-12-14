@@ -47,4 +47,5 @@ python tools/doc_to_script.py --input copione.txt --title "Nome spettacolo"
 - [`TV_INTERCOM_ARCHITETTURA.md`](TV_INTERCOM_ARCHITETTURA.md) — Architettura dettagliata e stato funzionalità
 - [`docs/cue-format.md`](docs/cue-format.md) — Formato copione e cue
 - [`docs/timeline.md`](docs/timeline.md) — Modalità Timeline: copione a tempo, start da segnale audio, comandi durante lo show
+- [`docs/tally-atem.md`](docs/tally-atem.md) — Tally da mixer ATEM: avvio del driver, mappatura, firewall (Windows, macOS, Linux), problemi comuni
 - [`docs/avvio-deploy.md`](docs/avvio-deploy.md) — Istruzioni sviluppo locale e VPS

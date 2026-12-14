@@ -98,7 +98,8 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 app.add_middleware(RequestLoggingMiddleware)
 
 class NoStoreMiddleware(BaseHTTPMiddleware):
-    """Il browser non deve mai riusare risposte API o la pagina della regia.
+    """Il browser non deve mai riusare risposte API o la pagina della regia,
+    e deve sempre ricontrollare le pagine dell'app operatore.
     Chrome, duplicando una scheda o tornando indietro nella cronologia, riusa
     le risposte in memoria anche se vecchie: una /api/status di qualche secondo
     prima falsava l'orologio della dashboard (timecode in ritardo di 1–5 s)."""
@@ -108,6 +109,11 @@ class NoStoreMiddleware(BaseHTTPMiddleware):
         if path.startswith("/api/") or (path.startswith("/regia/")
                                         and (path.endswith("/") or path.endswith(".html"))):
             response.headers["Cache-Control"] = "no-store"
+        elif path.startswith("/operator/") and (path.endswith("/") or path.endswith((".html", ".js"))):
+            # App operatore: la WebView dell'app Android, senza indicazioni, riusa
+            # la pagina in cache e non vede gli aggiornamenti del server.
+            # no-cache = chiede sempre al server se è cambiata (risposta 304 se no).
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
 app.add_middleware(NoStoreMiddleware)
@@ -149,11 +155,15 @@ class AppState:
         self.tally_atem_connected: bool = False      # ATEM raggiunto dal driver
         self.tally_source_alive: bool = False        # driver connesso e dati freschi
         self.tally_last_msg: float = 0.0             # ts ultimo messaggio dal driver
+        # Etichette camere — solo visualizzazione, l'identificativo resta il numero
+        self.camera_labels: dict[int, str] = {}      # cam_id -> nome (es. "STEADICAM")
 
 CAMERA_PING_TIMEOUT = 15  # secondi senza ping → camera considerata morta
 NUM_CAMERAS = 5           # numero camere TV Intercom
 TALLY_STALE_TIMEOUT = 5   # secondi senza dati dal driver → tally "stale"
 TALLY_MAP_PATH = Path(__file__).parent / "tally_map.json"
+CAMERA_LABELS_PATH = Path(__file__).parent / "camera_labels.json"
+CAMERA_LABEL_MAX = 12     # caratteri: oltre si rompono i pulsanti dell'intercom-board
 # Copione attivo + stato della timeline: permette di riprendere dopo un riavvio del server
 TIMELINE_STATE_PATH = Path(__file__).parent / "timeline_state.json"
 
@@ -195,6 +205,11 @@ async def startup():
     state.tally_map = _load_tally_map()
     log.info(f"Tally mapping: {state.tally_map}")
     asyncio.create_task(_tally_watchdog())
+
+    # Etichette camere
+    state.camera_labels = _load_camera_labels()
+    if state.camera_labels:
+        log.info(f"Etichette camere: {state.camera_labels}")
 
 # ---------------------------------------------------------------------------
 # Helper: notifica la regia
@@ -313,6 +328,55 @@ async def push_tally_all():
     for cam_id in list(state.operator_connections.keys()):
         await _push_tally_operator(cam_id)
     await notify_directors(_tally_snapshot_msg())
+
+# ---------------------------------------------------------------------------
+# Etichette camere — nome visualizzato accanto al numero (solo visualizzazione)
+# ---------------------------------------------------------------------------
+def _clean_camera_label(value) -> str:
+    """Spazi ridotti, maiuscolo, al massimo CAMERA_LABEL_MAX caratteri."""
+    text = " ".join(str(value or "").split()).upper()
+    return text[:CAMERA_LABEL_MAX].rstrip()
+
+def _load_camera_labels() -> dict[int, str]:
+    try:
+        if CAMERA_LABELS_PATH.exists():
+            data = json.loads(CAMERA_LABELS_PATH.read_text(encoding="utf-8"))
+            labels = {int(k): _clean_camera_label(v) for k, v in data.items()}
+            return {k: v for k, v in labels.items() if 1 <= k <= NUM_CAMERAS and v}
+    except Exception as e:
+        log.warning(f"Etichette camere: caricamento fallito: {e}")
+    return {}
+
+def _save_camera_labels():
+    try:
+        CAMERA_LABELS_PATH.write_text(
+            json.dumps({str(k): v for k, v in sorted(state.camera_labels.items())},
+                       indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except Exception as e:
+        log.warning(f"Etichette camere: salvataggio fallito: {e}")
+
+def _camera_labels_payload() -> dict[str, str]:
+    return {str(k): v for k, v in sorted(state.camera_labels.items())}
+
+async def _push_camera_label_operator(cam_id: int):
+    ws = state.operator_connections.get(cam_id)
+    if not ws:
+        return
+    try:
+        await ws.send_text(json.dumps({
+            "type": "camera_label", "camera": cam_id,
+            "label": state.camera_labels.get(cam_id, ""),
+        }))
+    except Exception:
+        pass
+
+async def push_camera_labels_all():
+    """Ogni operatore riceve il proprio nome, la regia l'elenco completo."""
+    for cam_id in list(state.operator_connections.keys()):
+        await _push_camera_label_operator(cam_id)
+    await notify_directors({"type": "camera_labels", "labels": _camera_labels_payload()})
 
 async def _tally_watchdog():
     """Se il driver smette di mandare dati → marca stale e avvisa gli operatori."""
@@ -1372,8 +1436,9 @@ async def ws_camera(websocket: WebSocket, camera_id: int):
         "cameras_online": list(state.operator_connections.keys()),
     })
 
-    # Stato tally corrente a questa camera (subito, non aspetta un cambio)
+    # Stato tally corrente e nome della camera (subito, non aspetta un cambio)
     await _push_tally_operator(camera_id)
+    await _push_camera_label_operator(camera_id)
 
     # Se c'è una conference attiva che include questa camera, invitala
     if conference_state["active"] and camera_id in conference_state["cameras"]:
@@ -1466,6 +1531,7 @@ async def ws_director(websocket: WebSocket):
     await websocket.send_text(json.dumps({
         "type": "init",
         "cameras_online": list(state.operator_connections.keys()),
+        "camera_labels": _camera_labels_payload(),
         "cues_fired": state.cues_fired_count,
         "script_loaded": state.script_loaded,
         "title": state.metadata.get("title", ""),
@@ -1547,6 +1613,39 @@ async def api_tally_mapping_set(req: TallyMapRequest):
     await push_tally_all()
     log.info(f"Tally mapping aggiornato: {state.tally_map}")
     return {"ok": True, "mapping": {str(k): v for k, v in state.tally_map.items()}}
+
+# ---------------------------------------------------------------------------
+# Etichette camere — REST (dashboard SETTINGS)
+# ---------------------------------------------------------------------------
+class CameraLabelsRequest(BaseModel):
+    labels: dict[str, str]    # {"cam_id": "nome"}; nome vuoto = nessuna etichetta
+
+@app.get("/api/cameras/labels")
+async def api_camera_labels_get():
+    return {
+        "labels": _camera_labels_payload(),
+        "cameras": NUM_CAMERAS,
+        "max_length": CAMERA_LABEL_MAX,
+    }
+
+@app.post("/api/cameras/labels")
+async def api_camera_labels_set(req: CameraLabelsRequest):
+    labels: dict[int, str] = {}
+    for k, v in req.labels.items():
+        try:
+            cam_id = int(k)
+        except ValueError:
+            raise HTTPException(400, f"Camera non valida: {k!r}")
+        if not 1 <= cam_id <= NUM_CAMERAS:
+            raise HTTPException(400, f"Camera fuori range (1-{NUM_CAMERAS}): {cam_id}")
+        text = _clean_camera_label(v)
+        if text:
+            labels[cam_id] = text
+    state.camera_labels = labels
+    _save_camera_labels()
+    await push_camera_labels_all()
+    log.info(f"Etichette camere aggiornate: {state.camera_labels}")
+    return {"ok": True, "labels": _camera_labels_payload()}
 
 @app.websocket("/ws/tally")
 async def ws_tally(websocket: WebSocket):

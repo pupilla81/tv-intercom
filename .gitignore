@@ -30,3 +30,6 @@ venv/
 # Stato della timeline in corso (ripristino dopo un riavvio del server)
 server/timeline_state.json
 server/timeline_state.tmp
+
+# Etichette camere (nomi dello show, configurati da SETTINGS)
+server/camera_labels.json

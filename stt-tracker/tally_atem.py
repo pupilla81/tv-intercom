@@ -38,6 +38,7 @@ import asyncio
 import json
 import logging
 import signal
+import socket
 import sys
 import time
 
@@ -51,33 +52,106 @@ DEFAULT_INPUTS    = 8      # input fisici da controllare (Mini Pro=4, futuro=8)
 # ---------------------------------------------------------------------------
 # Utility
 # ---------------------------------------------------------------------------
+class _QuietAtemLib(logging.Filter):
+    """PyATEMMax non conosce molti comandi dei firmware recenti e li segnala
+    a centinaia a ogni connessione: rumore, il tally non ne ha bisogno."""
+    NOISE = ("Received UNKNOWN command", "Received: UNKNOWN command", "Wrong value for",
+             "UNKNOWN ATEM", "Received: [Time]")
+    def filter(self, record):
+        return not record.getMessage().startswith(self.NOISE)
+
+
 def setup_logging(verbose: bool):
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.INFO,
         format="%(asctime)s  %(levelname)-7s %(message)s",
         datefmt="%H:%M:%S",
     )
+    for h in logging.getLogger().handlers:
+        h.addFilter(_QuietAtemLib())
 
 
 # ---------------------------------------------------------------------------
 # ATEM
 # ---------------------------------------------------------------------------
 def scan_subnet(subnet: str):
-    """Scansiona subnet.1-254 per trovare switcher ATEM. Ritorna lista di IP."""
+    """Scansiona subnet.1-254 per trovare switcher ATEM. Ritorna lista di IP.
+
+    Un oggetto nuovo per ogni IP: PyATEMMax riusa lo stesso socket UDP tra una
+    connessione e l'altra, e i pacchetti in ritardo dell'ATEM appena trovato
+    facevano risultare "trovati" anche gli IP successivi (falsi positivi).
+    """
     import PyATEMMax
     found = []
-    probe = PyATEMMax.ATEMMax()
     for i in range(1, 255):
         ip = f"{subnet}.{i}"
         print(f"  scan {ip} ...", end="\r", flush=True)
+        probe = PyATEMMax.ATEMMax()
         probe.connect(ip)
-        if probe.waitForConnection(infinite=False, waitForFullHandshake=False):
-            model = probe.atemModel or "ATEM"
-            print(f"  trovato: {model} @ {ip}          ")
+        if probe.waitForConnection(infinite=False, waitForFullHandshake=False, timeout=0.2):
+            print(f"  trovato: ATEM @ {ip}          ")
             found.append(ip)
         probe.disconnect()
     print(" " * 40, end="\r")
     return found
+
+
+def _patch_pyatemmax():
+    """Correzione di un bug di PyATEMMax 1.0b9.
+
+    Il gestore del comando InCm ("inizializzazione completa") si chiama
+    `_handle_InCm`, ma la libreria cerca `_handleInCm`: non viene mai eseguito.
+    Così la fine dello stato iniziale veniva riconosciuta solo se l'ATEM mandava
+    per caso un pacchetto vuoto subito dopo, cosa rara quando trasmette di
+    continuo il timecode: la connessione riusciva al primo tentativo o al
+    quindicesimo, a caso.
+    """
+    from PyATEMMax.ATEMCommandHandlers import ATEMCommandHandlers as H
+    if not hasattr(H, "_handleInCm") and hasattr(H, "_handle_InCm"):
+        H._handleInCm = H._handle_InCm
+
+
+def open_switcher(ip: str, verbose: bool):
+    """Crea l'oggetto PyATEMMax con i suoi log visibili e avvia la connessione.
+    I log della libreria sono spenti di default: senza, un avviso come
+    "switcher fully booked" (posti di connessione esauriti) non si vede."""
+    import PyATEMMax
+    _patch_pyatemmax()
+    sw = PyATEMMax.ATEMMax()
+    # Buffer di ricezione più grande: all'avvio l'ATEM manda tutto il suo stato
+    # in una raffica di pacchetti; se Windows ne scarta uno la libreria resta
+    # ad aspettarlo (vedi connection_failure_reason)
+    try:
+        sw._udp._socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+    except Exception:
+        pass
+    # -v: passi principali della libreria; -vv: ogni pacchetto (senza le righe per frame)
+    sw.setLogLevel(logging.DEBUG if verbose >= 2 else logging.INFO if verbose else logging.WARNING)
+    sw.connect(ip)
+    return sw
+
+
+def connection_failure_reason(sw, ip: str, timeout: float) -> str:
+    """Dice a che punto si è fermata la connessione, per capire la causa."""
+    if not getattr(sw, "switcherAlive", False):
+        return (f"ATEM {ip}: nessuna risposta in {timeout:.0f} s. "
+                "Controlla IP e rete del PC. Se si ripete, controlla il firewall del PC: vedi docs/tally-atem.md, capitolo Firewall.")
+    if not getattr(sw, "handshakeStarted", False):
+        return (f"ATEM {ip}: risponde ma la connessione non parte. Se si ripete, controlla il firewall del PC: vedi docs/tally-atem.md, capitolo Firewall.")
+    detail = ""
+    try:
+        if not sw._initPayloadSent:
+            detail = " (non è arrivata la fine dello stato iniziale)"
+        else:
+            bits = sw._missedInitializationPackets
+            missing = [i for i in range(1, sw._initPayloadSentAtPacketId)
+                       if bits[i >> 3] & (1 << (i & 7))]
+            if missing:
+                detail = f" (pacchetti persi all'avvio: {len(missing)})"
+    except Exception:
+        pass
+    return (f"ATEM {ip}: connessione iniziata ma lo stato del mixer non è arrivato "
+            f"completo in {timeout:.0f} s{detail}. Se si ripete, controlla il firewall del PC: vedi docs/tally-atem.md, capitolo Firewall.")
 
 
 def available_inputs(switcher, candidate_inputs) -> set:
@@ -122,6 +196,12 @@ def read_stream_state(switcher):
     return None
 
 
+def source_number(src) -> int:
+    """PyATEMMax restituisce le sorgenti come costanti (es. input1), non come
+    numeri, e input1 == 1 è falso: senza conversione ogni input risultava OFF."""
+    return int(getattr(src, "value", src))
+
+
 def compute_input_states(switcher, me: int, avail: set) -> dict:
     """Stato tally per ogni input PRESENTE. Chiavi = input ATEM (int).
 
@@ -132,8 +212,8 @@ def compute_input_states(switcher, me: int, avail: set) -> dict:
       - il PROGRAM vince sempre sul PREVIEW
     """
     try:
-        pgm = switcher.programInput[me].videoSource
-        pvw = switcher.previewInput[me].videoSource
+        pgm = source_number(switcher.programInput[me].videoSource)
+        pvw = source_number(switcher.previewInput[me].videoSource)
     except Exception as e:
         log.debug(f"lettura PGM/PVW fallita: {e}")
         return {}
@@ -194,17 +274,30 @@ class TallyDriver:
         self._last_sent = None  # ultimo payload inviato (per invio solo su cambio)
 
     async def connect_atem(self):
-        import PyATEMMax
+        """Si collega all'ATEM riprovando: se un pacchetto dello stato iniziale
+        va perso, PyATEMMax a volte non lo recupera più e resta in attesa.
+        Una connessione nuova di solito va a buon fine al primo colpo."""
         ip = self.args.atem
-        log.info(f"Connessione ATEM {ip} ...")
-        self.switcher = PyATEMMax.ATEMMax()
         if self.args.bind:
             log.warning(f"--bind {self.args.bind}: PyATEMMax instrada per subnet; "
                         "il binding NIC esplicito va aggiunto solo se il routing non basta.")
-        self.switcher.connect(ip)
-        ok = await asyncio.to_thread(self.switcher.waitForConnection, infinite=False)
-        if not ok:
-            raise ConnectionError(f"ATEM {ip} non raggiungibile")
+        attempt = 0
+        while True:
+            attempt += 1
+            log.info(f"Connessione ATEM {ip} (tentativo {attempt}) ...")
+            sw = open_switcher(ip, self.args.verbose)
+            # Il default di PyATEMMax (1 s) è troppo poco per l'handshake completo
+            ok = await asyncio.to_thread(sw.waitForConnection,
+                                         infinite=False, timeout=self.args.timeout)
+            if ok:
+                self.switcher = sw
+                break
+            reason = connection_failure_reason(sw, ip, self.args.timeout)
+            await asyncio.to_thread(sw.disconnect)
+            if not self.running or (self.args.retries and attempt >= self.args.retries):
+                raise ConnectionError(reason)
+            log.warning(f"{reason} Riprovo tra 2 s.")
+            await asyncio.sleep(2)
         log.info(f"ATEM connesso: {self.switcher.atemModel}")
         self.avail = available_inputs(self.switcher, range(1, self.args.inputs + 1))
         log.info(f"Input presenti sul mixer: {sorted(self.avail)}")
@@ -293,6 +386,10 @@ def main():
     ap.add_argument("--inputs", type=int, default=DEFAULT_INPUTS,
                     help="Numero input fisici da controllare (default 8)")
     ap.add_argument("--me", type=int, default=0, help="Mix effect (default 0)")
+    ap.add_argument("--timeout", type=float, default=5.0,
+                    help="Secondi di attesa per ogni tentativo di connessione all'ATEM (default 5)")
+    ap.add_argument("--retries", type=int, default=0,
+                    help="Tentativi di connessione all'ATEM prima di arrendersi (default 0 = all'infinito)")
     ap.add_argument("--poll", type=float, default=DEFAULT_POLL,
                     help="Intervallo lettura ATEM in s (default 0.10)")
     ap.add_argument("--heartbeat", type=float, default=DEFAULT_HEARTBEAT,
@@ -302,7 +399,8 @@ def main():
                     help="Solo console, nessun server")
     ap.add_argument("--dump", action="store_true",
                     help="Connette, stampa stato ATEM e termina")
-    ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("-v", "--verbose", action="count", default=0,
+                    help="-v dettagli del driver, -vv anche ogni pacchetto dell'ATEM")
     args = ap.parse_args()
 
     setup_logging(args.verbose)
@@ -318,11 +416,10 @@ def main():
     if args.dump:
         if not args.atem:
             ap.error("--dump richiede --atem")
-        import PyATEMMax
-        sw = PyATEMMax.ATEMMax()
-        sw.connect(args.atem)
-        if not sw.waitForConnection(infinite=False):
-            log.error("ATEM non raggiungibile")
+        sw = open_switcher(args.atem, args.verbose)
+        if not sw.waitForConnection(infinite=False, timeout=args.timeout):
+            log.error(connection_failure_reason(sw, args.atem, args.timeout))
+            sw.disconnect()
             sys.exit(1)
         dump_state(sw)
         sw.disconnect()
