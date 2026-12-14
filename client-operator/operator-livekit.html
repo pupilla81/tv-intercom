@@ -21,6 +21,8 @@ body {
 }
 .cam-label { font-size:11px; letter-spacing:5px; color:var(--muted); text-transform:uppercase; }
 .cam-number { font-size:52px; font-weight:bold; letter-spacing:2px; line-height:1; color:var(--accent); }
+.cam-name { font-size:16px; font-weight:bold; letter-spacing:4px; color:var(--text); margin-top:6px; }
+.cam-name:empty { display:none; }
 .badge { display:flex; align-items:center; gap:6px; background:var(--surface); border:1px solid var(--border); border-radius:4px; padding:5px 12px; font-size:11px; letter-spacing:1px; }
 .dot { width:7px; height:7px; border-radius:50%; }
 .dot.green { background:var(--green); box-shadow:0 0 6px var(--green); }
@@ -173,6 +175,8 @@ body[data-tally="stale"]   .tally-word { color:var(--red); }
 body[data-tally="program"] .cam-number,
 body[data-tally="preview"] .cam-number { color:#fff; }
 body[data-tally="stale"]   .cam-number { color:#ff7b7b; }
+body[data-tally="program"] .cam-name,
+body[data-tally="preview"] .cam-name { color:#fff; }
 
 /* Su flood rosso il PTT attivo (arancio) sparirebbe: anello bianco */
 body[data-tally="program"] .ptt-btn.active {
@@ -237,6 +241,7 @@ body[data-tally="program"] .ptt-btn.active .ptt-label { color:#fff; }
 <div style="text-align:center;">
   <div class="cam-label">CAMERA</div>
   <div class="cam-number" id="camNum">—</div>
+  <div class="cam-name" id="camName"></div>
   <div class="tally-word" id="tallyWord"></div>
 </div>
 
@@ -290,8 +295,29 @@ const WS_PROTOCOL  = location.protocol === "https:" ? "wss" : "ws";
 const HTTP_PROTOCOL = location.protocol;
 const WS_URL       = `${WS_PROTOCOL}://${SERVER_HOST}/ws/camera/${CAMERA_ID}`;
 
+
+// Nome della camera (da SETTINGS in dashboard): solo visualizzazione, il numero resta l'identificativo
+let camName = "";
+try { camName = localStorage.getItem(`cam_label_${CAMERA_ID}`) || ""; } catch (e) {}
+function camLabel() { return camName ? `${CAMERA_ID} · ${camName}` : `CAM ${CAMERA_ID}`; }
+let inService = false;   // MediaSession impostata (dopo ENTRA IN SERVIZIO)
+
+function applyCamName(name) {
+  camName = (name || "").trim();
+  try {
+    if (camName) localStorage.setItem(`cam_label_${CAMERA_ID}`, camName);
+    else localStorage.removeItem(`cam_label_${CAMERA_ID}`);
+  } catch (e) {}
+  document.getElementById("camName").textContent = camName;
+  document.getElementById("camLabelOverlay").textContent =
+    camName ? `${CAMERA_ID} · ${camName}` : `CAMERA ${CAMERA_ID}`;
+  if (inService && 'mediaSession' in navigator && navigator.mediaSession.metadata) {
+    navigator.mediaSession.metadata.title = `TV Intercom — ${camLabel()}`;
+  }
+}
+
 document.getElementById("camNum").textContent = CAMERA_ID;
-document.getElementById("camLabelOverlay").textContent = "CAMERA " + CAMERA_ID;
+applyCamName(camName);
 
 // Manifest dinamico
 document.head.querySelector('[rel=manifest]')?.setAttribute('href', `manifest.json?cam=${CAMERA_ID}`);
@@ -502,8 +528,9 @@ async function unlock() {
   // MediaSession
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({
-      title: `TV Intercom — CAM ${CAMERA_ID}`, artist: 'In servizio', album: 'TV Intercom',
+      title: `TV Intercom — ${camLabel()}`, artist: 'In servizio', album: 'TV Intercom',
     });
+    inService = true;
     navigator.mediaSession.playbackState = 'playing';
     navigator.mediaSession.setActionHandler('play',  () => silent.play());
     navigator.mediaSession.setActionHandler('pause', () => silent.play());
@@ -610,6 +637,9 @@ function connectWS() {
         leaveConference();
       } else if (msg.type === "tally") {
         applyTally(msg.state);
+      } else if (msg.type === "camera_label") {
+        if ((msg.label || "") !== camName) addLog(msg.label ? `Nome camera: ${msg.label}` : "Nome camera rimosso", "ok");
+        applyCamName(msg.label);
       } else if (msg.type === "pong") {}
     } else if (event.data instanceof Blob) {
       lastAudioBlob = event.data;

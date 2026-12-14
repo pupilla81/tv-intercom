@@ -1,3 +1,16 @@
+## [Non rilasciato] — Etichette camere (`feature/camera-labels`)
+
+### Aggiunto
+- **Nomi delle camere** (es. "STEADICAM", "PALCO SX") impostabili da SETTINGS → CAMERE — NOMI. Sono solo visualizzazione: il numero resta l'identificativo ovunque (room LiveKit, mappatura tally, `[CAMx:]` nei copioni, link `?cam=N`), quindi un copione resta valido anche se i nomi cambiano da uno show all'altro
+  - server: `server/camera_labels.json` (escluso da git), `GET` / `POST /api/cameras/labels`; nomi in maiuscolo, al massimo 12 caratteri, vuoto = solo numero
+  - al salvataggio la regia riceve `camera_labels` su `/ws/director` (anche nel messaggio `init`) e ogni operatore il proprio `camera_label`: i nomi cambiano senza ricaricare le pagine
+  - formato: "2 · STEADICAM" nei testi in linea, "CAM 2" quando la camera non ha nome
+- **Dashboard**: nome sotto "CAM N" nelle schede camere della Home; nomi nella barra camere, nelle cue (lista, "Prossimo cue", prompter), nella mappatura tally, nei link operatori e nel log connessioni; nome nel tooltip delle caselle tally del prompter
+- **Intercom-board**: nome sotto "CAM N" nei tasti della matrice (colonna allargata a 96 px), sotto "C N" nei tasti conference (ora su più righe, per leggere i nomi), nello stato "TX →", nello stato della conference, nei log e nei tooltip
+- **App operatore** (`operator-livekit.html` e PWA istruzioni `index.html`): nome sotto il numero grande ("CAMERA" resta sopra), nella schermata ENTRA IN SERVIZIO ("2 · STEADICAM") e nel titolo del lettore sulla schermata di blocco ("TV Intercom — 2 · STEADICAM"); l'ultimo nome ricevuto è ricordato dal telefono
+
+Invariati: nome dell'app sul telefono (manifest, "CAM N") e notifica push del service worker (non usata dal server).
+
 ## [0.13.0] - 2026-12-14 — Modalità Timeline
 
 Unita in `main` insieme al lavoro del branch `feature/tally` (tally ATEM), da cui `feature/timeline` era partito. Guida d'uso: [`docs/timeline.md`](docs/timeline.md).

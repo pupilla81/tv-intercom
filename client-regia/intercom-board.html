@@ -59,7 +59,7 @@ body {
 
 .cam-row {
   display: grid;
-  grid-template-columns: 80px 1fr 44px 44px;
+  grid-template-columns: 96px 1fr 44px 44px;
   gap: 8px; align-items: center;
 }
 
@@ -82,6 +82,13 @@ body {
   color: var(--muted);
   letter-spacing: 1px;
 }
+.cam-btn .cam-name {
+  max-width: 100%; padding: 0 4px;
+  font-size: 9px; font-weight: bold; letter-spacing: 1px;
+  color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cam-btn .cam-name:empty { display: none; }
 .cam-btn .cam-state {
   font-size: 9px; letter-spacing: 2px;
   color: var(--muted);
@@ -456,7 +463,7 @@ body {
       <div class="panel-header">CANALE CONFERENCE</div>
       <div class="panel-body">
         <div style="font-size:10px;color:var(--muted);margin-bottom:8px;letter-spacing:1px;">Seleziona camere da includere</div>
-        <div id="confCamButtons" style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-bottom:10px;"></div>
+        <div id="confCamButtons" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(62px,1fr));gap:6px;margin-bottom:10px;"></div>
         <div style="display:flex;gap:8px;">
           <button onclick="openConference()" style="flex:1;padding:8px;background:var(--surface);border:1px solid var(--green);color:var(--green);border-radius:5px;cursor:pointer;font-family:var(--mono);font-size:10px;letter-spacing:2px;">APRI</button>
           <button onclick="closeConference()" style="flex:1;padding:8px;background:var(--surface);border:1px solid var(--red);color:var(--red);border-radius:5px;cursor:pointer;font-family:var(--mono);font-size:10px;letter-spacing:2px;">CHIUDI</button>
@@ -483,6 +490,40 @@ body {
 <script>
 const SERVER = window.location.origin;
 const NUM_CAMS = 5;
+
+// Etichette camere (da SETTINGS in dashboard): solo visualizzazione, il numero resta l'identificativo
+let camLabels = {};        // "2" -> "STEADICAM"
+function camName(n)  { return camLabels[String(n)] || ''; }
+function camLabel(n) { const t = camName(n); return t ? `${n} · ${t}` : `CAM ${n}`; }
+
+function setCamLabels(labels) {
+  camLabels = labels || {};
+  for (let i = 1; i <= NUM_CAMS; i++) {
+    const name = camName(i);
+    const nm = document.getElementById(`camName${i}`);
+    if (nm) nm.textContent = name;
+    const btn = document.getElementById(`camBtn${i}`);
+    if (btn) btn.title = camLabel(i);
+    const vol = document.getElementById(`vol${i}`);
+    if (vol) vol.title = `Volume ${camLabel(i)}`;
+    const mute = document.getElementById(`muteBtn${i}`);
+    if (mute) mute.title = `Muto ${camLabel(i)}`;
+    const cn = document.getElementById(`confCamName${i}`);
+    if (cn) cn.textContent = name;
+    const cb = document.getElementById(`confCam${i}`);
+    if (cb) cb.title = camLabel(i);
+    const tt = document.getElementById(`tt${i}`);
+    if (tt) tt.title = camLabel(i);
+  }
+  updateMicState();
+}
+
+async function loadCamLabels() {
+  try {
+    const r = await fetch(`${SERVER}/api/cameras/labels`, { cache: 'no-store' });
+    if (r.ok) setCamLabels((await r.json()).labels);
+  } catch (e) {}
+}
 
 // ---------------------------------------------------------------------------
 // Stato
@@ -537,6 +578,7 @@ function buildMatrix() {
         ontouchstart="handleTouch(event,${i},'down')" ontouchend="handleTouch(event,${i},'up')">
         <div class="speak-dot" id="speakDot${i}"></div>
         <div class="cam-num">CAM ${i}</div>
+        <div class="cam-name" id="camName${i}"></div>
         <div class="cam-state" id="camState${i}">OFFLINE</div>
       </button>
       <input type="range" class="vol-slider" id="vol${i}" min="0" max="100" value="100"
@@ -759,7 +801,7 @@ function updateMicState() {
   const el = document.getElementById('micState');
   const overlay = document.getElementById('pttOverlay');
   if (activeChannels.size > 0) {
-    const cams = [...activeChannels].map(k => k.replace('cam','CAM ')).join(', ');
+    const cams = [...activeChannels].map(k => camLabel(k.replace('cam', ''))).join(', ');
     el.textContent = `TX → ${cams}`;
     el.className = 'mic-state ptt-active';
     overlay.className = 'pttOverlay visible';
@@ -842,7 +884,7 @@ function toggleMute(camId) {
       p.setVolume(masterMuted || camMuted[camId] ? 0 : masterVolume * camVolumes[camId]);
     });
   }
-  log(`CAM ${camId} ${camMuted[camId] ? 'MUTATO' : 'ATTIVO'}`, camMuted[camId] ? 'warn' : 'ok');
+  log(`${camLabel(camId)} ${camMuted[camId] ? 'MUTATO' : 'ATTIVO'}`, camMuted[camId] ? 'warn' : 'ok');
 }
 
 function setMicVolume(val) {
@@ -968,8 +1010,8 @@ function buildConfButtons() {
   for (let i = 1; i <= NUM_CAMS; i++) {
     const btn = document.createElement('button');
     btn.id = `confCam${i}`;
-    btn.textContent = `C${i}`;
-    btn.style.cssText = 'padding:8px 4px;background:var(--surface);border:1px solid var(--border);border-radius:5px;cursor:pointer;font-family:var(--mono);font-size:11px;color:var(--muted);transition:all 0.15s;';
+    btn.innerHTML = `C${i}<div id="confCamName${i}" style="font-size:8px;letter-spacing:0;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>`;
+    btn.style.cssText = 'min-width:0;padding:8px 4px;background:var(--surface);border:1px solid var(--border);border-radius:5px;cursor:pointer;font-family:var(--mono);font-size:11px;color:var(--muted);transition:all 0.15s;';
     btn.onclick = () => toggleConfCam(i);
     container.appendChild(btn);
   }
@@ -1014,7 +1056,7 @@ async function openConference() {
     // Il director parla alle camere tramite i canali individuali (PTT).
     await confRoomObj.connect(data.url || lkUrl, data.director_token);
 
-    const camList = [...confSelectedCams].map(c => `CAM${c}`).join(', ');
+    const camList = [...confSelectedCams].map(c => camLabel(c)).join(', ');
     document.getElementById('confStatus').textContent = `APERTO: ${camList}`;
     document.getElementById('confStatus').style.color = 'var(--green)';
     log(`Conference aperta (ascolto): ${camList}`, 'ok');
@@ -1271,6 +1313,8 @@ function connectTallyWS() {
     try {
       const m = JSON.parse(e.data);
       if (m.type === 'tally') applyTallySnapshot(m);
+      else if (m.type === 'init' && m.camera_labels) setCamLabels(m.camera_labels);
+      else if (m.type === 'camera_labels') setCamLabels(m.labels);
     } catch (x) {}
   };
 }
@@ -1279,6 +1323,7 @@ function connectTallyWS() {
 buildMatrix();
 buildConfButtons();
 buildTallyTiles();
+loadCamLabels();
 connectTallyWS();
 // Enumera periferiche e avvia VU overlay
 // Su mobile: al primo tocco (serve interazione per getUserMedia)
