@@ -184,6 +184,25 @@ body[data-tally="program"] .ptt-btn.active {
 }
 body[data-tally="program"] .ptt-btn.active .ptt-label { color:#fff; }
 
+/* ─── BANNER CONNESSIONE (ok / riconnessione / non riesco) ─── */
+#connBanner {
+  position:fixed; top:0; left:0; right:0; z-index:500;
+  display:none; align-items:center; justify-content:center; gap:12px; flex-wrap:wrap;
+  padding:10px 14px; background:#0a0a0a; border-bottom:3px solid var(--muted);
+  font-size:12px; letter-spacing:2px; font-weight:bold; text-align:center;
+}
+#connBanner.ok   { display:flex; border-color:var(--green);  color:var(--green); }
+#connBanner.warn { display:flex; border-color:var(--orange); color:var(--orange); }
+#connBanner.warn #connText { animation:pulse 1s infinite; }
+#connBanner.fail { display:flex; border-color:var(--red); color:#fff; background:#3a0008; }
+#connSub { display:block; font-size:9px; letter-spacing:1px; font-weight:normal; color:#bbb; margin-top:3px; }
+#rejoinBtn {
+  display:none; padding:10px 18px; border-radius:8px; cursor:pointer;
+  background:var(--red); border:2px solid #fff; color:#fff;
+  font-family:monospace; font-size:12px; letter-spacing:3px; font-weight:bold;
+}
+#connBanner.fail #rejoinBtn { display:inline-block; }
+
 /* Keep screen on toggle */
 .wake-btn {
   display:flex; align-items:center; gap:8px;
@@ -238,6 +257,12 @@ body[data-tally="program"] .ptt-btn.active .ptt-label { color:#fff; }
   </div>
 </div>
 
+<!-- Stato connessione: verde (breve), giallo riconnessione, rosso non riesco + RIENTRA -->
+<div id="connBanner" role="status" aria-live="polite">
+  <span><span id="connText"></span><span id="connSub"></span></span>
+  <button id="rejoinBtn" onclick="rientra()">↻ RIENTRA</button>
+</div>
+
 <div style="text-align:center;">
   <div class="cam-label">CAMERA</div>
   <div class="cam-number" id="camNum">—</div>
@@ -247,10 +272,10 @@ body[data-tally="program"] .ptt-btn.active .ptt-label { color:#fff; }
 
 <div class="status-bar">
   <div class="badge"><div class="dot red" id="wsDot"></div><span id="wsLabel">ISTRUZIONI</span>
-    <span class="reconn-btn" id="wsReconn" onclick="connectWS()" title="Riconnetti istruzioni">↻</span>
+    <span class="reconn-btn" id="wsReconn" onclick="rientra()" title="Riconnetti">↻</span>
   </div>
   <div class="badge"><div class="dot red" id="lkDot"></div><span id="lkLabel">VOCE</span>
-    <span class="reconn-btn" id="lkReconn" onclick="connectLiveKit()" title="Riconnetti voce">↻</span>
+    <span class="reconn-btn" id="lkReconn" onclick="rientra()" title="Riconnetti">↻</span>
   </div>
 </div>
 
@@ -286,7 +311,7 @@ body[data-tally="program"] .ptt-btn.active .ptt-label { color:#fff; }
   <div class="log-entries" id="logEntries"></div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/livekit-client/dist/livekit-client.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2.26.3/dist/livekit-client.umd.min.js"></script>
 <script>
 const params       = new URLSearchParams(window.location.search);
 const CAMERA_ID    = parseInt(params.get("cam") || "1");
@@ -322,7 +347,8 @@ applyCamName(camName);
 // Manifest dinamico
 document.head.querySelector('[rel=manifest]')?.setAttribute('href', `manifest.json?cam=${CAMERA_ID}`);
 
-let ws = null, reconnectTimer = null, heartbeatTimer = null;
+let ws = null, heartbeatTimer = null;
+let serviceStarted = false;   // dopo ENTRA IN SERVIZIO
 let wakeLock = null, lastAudioBlob = null;
 let lkRoom = null, localTrack = null;
 let lkUrl = '';  // URL LiveKit salvato per uso in joinConference
@@ -544,6 +570,7 @@ async function unlock() {
       addLog('MediaSession: ⏭ MIC OFF', '');
     });
   }
+  serviceStarted = true;
   // Wake Lock — rispetta il toggle keep-screen-on
   if (keepScreenOn) await requestWake();
   updateWakeBtn();
@@ -601,30 +628,157 @@ async function toggleWake() {
   if (keepScreenOn) await requestWake(); else await releaseWake();
   updateWakeBtn();
 }
-// Riacquisisce il wake lock quando la pagina torna in foreground
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && keepScreenOn && !wakeLock) requestWake();
-});
+// Il wake lock viene ripreso al ritorno in primo piano nel gestore
+// visibilitychange unico (in fondo), rispettando il pulsante SCHERMO.
 
 // ---------------------------------------------------------------------------
-// WebSocket — istruzioni automatiche (invariato)
+// STATO DELLE CONNESSIONI — istruzioni (WebSocket) e voce (LiveKit)
+// 'idle' | 'connecting' | 'ok' | 'reconnecting' | 'failed' | 'elsewhere'
 // ---------------------------------------------------------------------------
+const BACKOFF_MS      = [1000, 2000, 4000, 8000, 15000];  // poi resta a 15 s
+const FAIL_AFTER_MS   = 60000;   // dopo 60 s di tentativi falliti: rosso con RIENTRA
+const PING_EVERY_MS   = 5000;
+const PONG_TIMEOUT_MS = 8000;    // ping senza risposta da 8 s = connessione bloccata
+const WS_OPEN_TIMEOUT_MS = 10000;
+const WS_CLOSE_REPLACED  = 4000; // il server ci chiude perché la camera è stata aperta altrove
+
+const link = { ws: 'idle', lk: 'idle' };
+let wsRetry = null, lkRetry = null;   // { attempt, since, timer } mentre si riprova
+let wsGen = 0, lkGen = 0;             // generazione: gli eventi di connessioni vecchie vengono ignorati
+let lkAudioEls = [];
+let okBannerTimer = null;
+
+function backoffDelay(attempt) {
+  const base = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
+  return Math.round(base * (0.8 + Math.random() * 0.4));
+}
+
+function setLink(which, st) {
+  const prev = link[which];
+  link[which] = st;
+  const dot = document.getElementById(which === 'ws' ? 'wsDot' : 'lkDot');
+  const lbl = document.getElementById(which === 'ws' ? 'wsLabel' : 'lkLabel');
+  const btn = document.getElementById(which === 'ws' ? 'wsReconn' : 'lkReconn');
+  const name = which === 'ws' ? 'ISTRUZIONI' : (confRoom ? 'CONF' : 'VOCE');
+  dot.className = 'dot ' + (st === 'ok' ? 'green' : ['connecting', 'reconnecting'].includes(st) ? 'orange' : 'red');
+  lbl.textContent = st === 'ok' ? `${name} ✓` : name;
+  btn.style.display = ['failed', 'elsewhere'].includes(st) ? 'inline' : 'none';
+  if (prev !== st) renderBanner(prev);
+}
+
+function renderBanner(prevState) {
+  const b = document.getElementById('connBanner');
+  const t = document.getElementById('connText');
+  const sub = document.getElementById('connSub');
+  const states = [link.ws, link.lk];
+  const which = (test) => [link.ws, link.lk].map((st, i) => test(st) ? (i ? 'voce' : 'istruzioni') : null).filter(Boolean).join(' e ');
+  clearTimeout(okBannerTimer);
+  if (!serviceStarted || states.every(st => st === 'idle')) { b.className = ''; return; }
+  if (states.includes('elsewhere')) {
+    b.className = 'fail';
+    t.textContent = 'CAMERA APERTA SU UN ALTRO DISPOSITIVO';
+    sub.textContent = 'Premi RIENTRA per riprenderla su questo telefono';
+  } else if (states.includes('failed')) {
+    b.className = 'fail';
+    t.textContent = 'NON RIESCO A COLLEGARMI';
+    sub.textContent = `Manca: ${which(st => st === 'failed')} — riprovo ogni 15 s`;
+  } else if (states.some(st => st === 'connecting' || st === 'reconnecting')) {
+    b.className = 'warn';
+    t.textContent = 'RICONNESSIONE IN CORSO…';
+    sub.textContent = which(st => st === 'connecting' || st === 'reconnecting');
+  } else if (states.every(st => st === 'ok')) {
+    // Verde per 3 s quando si torna a posto, poi sparisce
+    if (b.className === 'warn' || b.className === 'fail' || prevState !== 'ok') {
+      b.className = 'ok';
+      t.textContent = 'COLLEGATO ✓';
+      sub.textContent = '';
+      okBannerTimer = setTimeout(() => { if (b.className === 'ok') b.className = ''; }, 3000);
+    }
+  }
+}
+
+// Pulsante RIENTRA (e ↻ sui badge): azzera le attese e ricollega subito tutto
+function rientra() {
+  addLog('RIENTRA: ricollego istruzioni e voce', 'warn');
+  if (wsRetry) clearTimeout(wsRetry.timer);
+  if (lkRetry) clearTimeout(lkRetry.timer);
+  wsRetry = null; lkRetry = null;
+  connectWS();
+  connectLiveKit();
+}
+
+// Rete tornata: non aspettare il prossimo tentativo
+window.addEventListener('online', () => {
+  if (!serviceStarted) return;
+  addLog('Rete di nuovo disponibile', 'ok');
+  if (['reconnecting', 'failed'].includes(link.ws) && wsRetry) retryNow('ws');
+  if (['reconnecting', 'failed'].includes(link.lk) && lkRetry) retryNow('lk');
+});
+
+function retryNow(which) {
+  const r = which === 'ws' ? wsRetry : lkRetry;
+  if (r) { clearTimeout(r.timer); r.attempt = 0; }
+  which === 'ws' ? connectWS() : connectLiveKit();
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket — istruzioni automatiche
+// Una sola connessione alla volta. Ping ogni 5 s: se la risposta non arriva
+// entro 8 s la connessione è bloccata (tipico su rete mobile) e se ne apre
+// subito un'altra, senza aspettare che il telefono se ne accorga da solo.
+// ---------------------------------------------------------------------------
+let pingSentAt = 0;      // 0 = nessun ping in attesa di risposta
+let lastPingAt = 0;
+let lastCheckAt = 0;
+
+function dropWS() {
+  stopHeartbeat();
+  const old = ws;
+  ws = null;
+  if (!old) return;
+  old.onopen = old.onclose = old.onmessage = old.onerror = null;
+  clearTimeout(old._openTimer);
+  try { old.close(); } catch (e) {}
+}
+
 function connectWS() {
-  ws = new WebSocket(WS_URL);
-  ws.onopen = () => {
-    document.getElementById("wsDot").className = "dot green";
-    document.getElementById("wsLabel").textContent = "ISTRUZIONI ✓";
-    document.getElementById("wsReconn").style.display = "none";
-    addLog("Istruzioni connesse", "ok");
+  const gen = ++wsGen;
+  dropWS();
+  if (wsRetry) clearTimeout(wsRetry.timer);
+  setLink('ws', wsRetry ? (link.ws === 'failed' ? 'failed' : 'reconnecting') : 'connecting');
+
+  const sock = new WebSocket(WS_URL);
+  ws = sock;
+  sock._openTimer = setTimeout(() => {
+    if (gen === wsGen && sock.readyState !== WebSocket.OPEN) wsLost(gen, 'apertura troppo lenta');
+  }, WS_OPEN_TIMEOUT_MS);
+
+  sock.onopen = () => {
+    if (gen !== wsGen) return;
+    clearTimeout(sock._openTimer);
+    const wasRetry = !!wsRetry;
+    wsRetry = null;
+    pingSentAt = 0;
+    setLink('ws', 'ok');
+    addLog(wasRetry ? 'Istruzioni riconnesse' : 'Istruzioni connesse', 'ok');
     startHeartbeat();
   };
-  ws.onclose = () => {
-    document.getElementById("wsDot").className = "dot red";
-    document.getElementById("wsLabel").textContent = "ISTRUZIONI";
-    document.getElementById("wsReconn").style.display = "inline";
-    reconnectTimer = setTimeout(connectWS, 3000);
+  sock.onclose = (ev) => {
+    if (gen !== wsGen) return;
+    if (ev.code === WS_CLOSE_REPLACED) {
+      dropWS();
+      if (wsRetry) clearTimeout(wsRetry.timer);
+      wsRetry = null;
+      addLog('Istruzioni: camera aperta su un altro dispositivo', 'err');
+      setLink('ws', 'elsewhere');
+      return;
+    }
+    wsLost(gen, 'connessione chiusa');
   };
-  ws.onmessage = (event) => {
+  sock.onerror = () => {};   // segue sempre onclose
+  sock.onmessage = (event) => {
+    if (gen !== wsGen) return;
+    pingSentAt = 0;          // qualunque messaggio prova che la linea è viva
     if (typeof event.data === "string") {
       const msg = JSON.parse(event.data);
       if (msg.type === "instruction" || msg.type === "instruction_text") {
@@ -648,11 +802,49 @@ function connectWS() {
   };
 }
 
+function wsLost(gen, why) {
+  if (gen !== wsGen) return;
+  dropWS();
+  const r = wsRetry || (wsRetry = { attempt: 0, since: Date.now(), timer: null });
+  clearTimeout(r.timer);
+  const delay = backoffDelay(r.attempt++);
+  const failed = Date.now() - r.since >= FAIL_AFTER_MS;
+  setLink('ws', failed ? 'failed' : 'reconnecting');
+  addLog(`Istruzioni: ${why} — riprovo tra ${Math.round(delay / 1000)} s`, failed ? 'err' : 'warn');
+  r.timer = setTimeout(() => { if (gen === wsGen) connectWS(); }, delay);
+}
+
 function startHeartbeat() {
-  if (heartbeatTimer) clearInterval(heartbeatTimer);
-  heartbeatTimer = setInterval(() => {
-    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
-  }, 5000);
+  stopHeartbeat();
+  lastPingAt = 0;
+  lastCheckAt = Date.now();
+  heartbeatTimer = setInterval(checkHeartbeat, 1000);
+  checkHeartbeat();
+}
+function stopHeartbeat() {
+  if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+  pingSentAt = 0;
+}
+function sendPing() {
+  try { ws.send(JSON.stringify({ type: "ping" })); } catch (e) { return; }
+  pingSentAt = lastPingAt = Date.now();
+}
+function checkHeartbeat() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  const now = Date.now();
+  // Timer rallentati dal telefono (pagina in secondo piano): il ritardo non è
+  // colpa della rete. Si riparte con un ping nuovo invece di dare la linea per morta.
+  if (now - lastCheckAt > 3000) {
+    lastCheckAt = now;
+    sendPing();
+    return;
+  }
+  lastCheckAt = now;
+  if (pingSentAt && now - pingSentAt > PONG_TIMEOUT_MS) {
+    wsLost(wsGen, `nessuna risposta al ping da ${Math.round((now - pingSentAt) / 1000)} s`);
+    return;
+  }
+  if (!pingSentAt && now - lastPingAt >= PING_EVERY_MS) sendPing();
 }
 
 function requestReplay() {
@@ -681,67 +873,133 @@ async function playAudioBlob(blob) {
 
 // ---------------------------------------------------------------------------
 // LiveKit — comunicazioni vocali
+// Le cadute brevi le recupera LiveKit da solo (Reconnecting/Reconnected).
+// Se rinuncia (Disconnected) si rientra da capo con un token nuovo, a
+// intervalli crescenti, dopo aver chiuso tutto ciò che restava aperto.
 // ---------------------------------------------------------------------------
+function teardownLiveKit() {
+  const room = lkRoom;
+  lkRoom = null;
+  if (room) {
+    room.removeAllListeners();
+    room.disconnect().catch(() => {});
+  }
+  if (localTrack) { try { localTrack.stop(); } catch (e) {} localTrack = null; }
+  stopMicVu();
+  lkAudioEls.forEach(el => el.remove());
+  lkAudioEls = [];
+  // Decisione 15/12/2026: dopo una caduta il microfono riparte chiuso
+  if (micOpen) {
+    micOpen = false;
+    setConfMic(false);
+    document.getElementById("pttBtn").classList.remove("active");
+    document.getElementById("pttLabel").textContent = "TOCCA PER PARLARE";
+    addLog("Mic CHIUSO (connessione voce persa)", "warn");
+  }
+}
+
 async function connectLiveKit() {
+  const gen = ++lkGen;
+  const stale = () => gen !== lkGen;
+  teardownLiveKit();
+  if (lkRetry) clearTimeout(lkRetry.timer);
+  setLink('lk', lkRetry ? (link.lk === 'failed' ? 'failed' : 'reconnecting') : 'connecting');
+
   try {
-    const resp = await fetch(`${HTTP_PROTOCOL}//${SERVER_HOST}/api/livekit/token/operator/${CAMERA_ID}`);
+    const resp = await fetch(`${HTTP_PROTOCOL}//${SERVER_HOST}/api/livekit/token/operator/${CAMERA_ID}`, { cache: 'no-store' });
+    if (!resp.ok) throw new Error('token HTTP ' + resp.status);
     const data = await resp.json();
-    addLog(`Token LiveKit ricevuto`, "ok");
+    if (stale()) return;
 
-    const { Room, RoomEvent } = LivekitClient;
-    lkRoom = new Room();
+    const { Room, RoomEvent, DisconnectReason } = LivekitClient;
+    const room = new Room();
+    lkRoom = room;
 
-    lkRoom.on(RoomEvent.Connected, () => {
-      document.getElementById("lkDot").className = "dot green";
-      document.getElementById("lkLabel").textContent = "VOCE ✓";
-      document.getElementById("lkReconn").style.display = "none";
-      addLog("Voce connessa", "ok");
+    const onReconnecting = () => {
+      if (stale() || link.lk === 'reconnecting') return;
+      addLog("Voce: connessione persa, riconnessione…", "warn");
+      setLink('lk', 'reconnecting');
+    };
+    room.on(RoomEvent.Reconnecting, onReconnecting);
+    room.on(RoomEvent.SignalReconnecting, onReconnecting);
+    room.on(RoomEvent.Reconnected, () => {
+      if (stale()) return;
+      addLog("Voce riconnessa", "ok");
+      setLink('lk', 'ok');
     });
 
-    lkRoom.on(RoomEvent.Disconnected, () => {
-      document.getElementById("lkDot").className = "dot red";
-      document.getElementById("lkLabel").textContent = "VOCE";
-      document.getElementById("lkReconn").style.display = "inline";
-      addLog("Voce disconnessa — riconnessione...", "warn");
-      setTimeout(connectLiveKit, 3000);
+    room.on(RoomEvent.Disconnected, (reason) => {
+      if (stale()) return;
+      teardownLiveKit();
+      if (reason === DisconnectReason.DUPLICATE_IDENTITY) {
+        if (lkRetry) clearTimeout(lkRetry.timer);
+        lkRetry = null;
+        addLog("Voce: camera aperta su un altro dispositivo", "err");
+        setLink('lk', 'elsewhere');
+        return;
+      }
+      lkLost(gen, `voce disconnessa (motivo ${reason ?? '?'})`);
     });
 
     // Riproduce audio remoto (es. voce regia)
-    lkRoom.on(LivekitClient.RoomEvent.TrackSubscribed, (track, pub, participant) => {
-      if (track.kind === 'audio') {
-        const audioEl = track.attach();
-        audioEl.style.display = 'none';
-        document.body.appendChild(audioEl);
-        addLog(`Audio da: ${participant.identity}`, "ok");
-      }
+    room.on(RoomEvent.TrackSubscribed, (track, pub, participant) => {
+      if (stale() || track.kind !== 'audio') return;
+      const audioEl = track.attach();
+      audioEl.style.display = 'none';
+      document.body.appendChild(audioEl);
+      lkAudioEls.push(audioEl);
+      addLog(`Audio da: ${participant.identity}`, "ok");
+    });
+    room.on(RoomEvent.TrackUnsubscribed, (track) => {
+      track.detach().forEach(el => { el.remove(); lkAudioEls = lkAudioEls.filter(x => x !== el); });
     });
 
     // Notifica quando la regia parla
-    lkRoom.on(LivekitClient.RoomEvent.ActiveSpeakersChanged, (speakers) => {
+    room.on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
+      if (stale() || link.lk !== 'ok') return;
       const regiaActive = speakers.some(s => s.identity === 'director');
-      const badge = document.getElementById('lkDot');
-      if (badge) badge.className = regiaActive ? 'dot orange' : 'dot green';
+      document.getElementById('lkDot').className = regiaActive ? 'dot orange' : 'dot green';
     });
 
     lkUrl = data.url;  // salva per uso in joinConference
-    await lkRoom.connect(data.url, data.token);
+    await room.connect(data.url, data.token);
+    if (stale()) { room.disconnect().catch(() => {}); return; }
 
-    // Pubblica track audio MUTATO — diventa attivo solo con PTT
-    localTrack = await LivekitClient.createLocalAudioTrack({
+    // Pubblica track audio MUTATO — diventa attivo solo con il tasto
+    const track = await LivekitClient.createLocalAudioTrack({
       echoCancellation: true, noiseSuppression: true,
     });
-    await lkRoom.localParticipant.publishTrack(localTrack);
+    if (stale()) { track.stop(); return; }
+    await room.localParticipant.publishTrack(track);
     await new Promise(r => setTimeout(r, 300));
-    await localTrack.mute();
+    await track.mute();
+    if (stale()) { track.stop(); return; }
+    localTrack = track;
 
     // Avvia VU meter mic indipendente dal mute LiveKit
     startMicVu(localTrack);
-    addLog("Microfono pronto — tocca per parlare", "ok");
+    const wasRetry = !!lkRetry;
+    lkRetry = null;
+    setLink('lk', 'ok');
+    addLog(wasRetry ? "Voce riconnessa — microfono chiuso" : "Voce connessa — tocca per parlare", "ok");
 
   } catch(e) {
+    if (stale()) return;
     addLog("Errore LiveKit: " + e.message, "err");
-    setTimeout(connectLiveKit, 5000);
+    teardownLiveKit();
+    lkLost(gen, 'collegamento voce fallito');
   }
+}
+
+function lkLost(gen, why) {
+  if (gen !== lkGen) return;
+  const r = lkRetry || (lkRetry = { attempt: 0, since: Date.now(), timer: null });
+  clearTimeout(r.timer);
+  const delay = backoffDelay(r.attempt++);
+  const failed = Date.now() - r.since >= FAIL_AFTER_MS;
+  setLink('lk', failed ? 'failed' : 'reconnecting');
+  addLog(`${why} — riprovo tra ${Math.round(delay / 1000)} s`, failed ? 'err' : 'warn');
+  r.timer = setTimeout(() => { if (gen === lkGen) connectLiveKit(); }, delay);
 }
 
 // ---------------------------------------------------------------------------
@@ -844,26 +1102,48 @@ async function setConfMic(active) {
   } catch(e) {}
 }
 
+// La conference ha un token suo (valido 4 h): se la room cade si rientra con
+// lo stesso token, a intervalli crescenti, finché la regia non la chiude.
+let confToken = null, confGen = 0, confRetry = null, confAudioEls = [];
+
 async function joinConference(token) {
   if (confRoom) await leaveConference();
+  confToken = token;
+  confRetry = null;
   addLog("Entrando in canale conference...", "warn");
+  await connectConfRoom();
+}
+
+async function connectConfRoom() {
+  if (!confToken) return;
+  const gen = ++confGen;
+  const stale = () => gen !== confGen || !confToken;
+  if (confRetry) clearTimeout(confRetry.timer);
+  if (confRoom) { confRoom.removeAllListeners(); confRoom.disconnect().catch(() => {}); confRoom = null; }
+  confAudioEls.forEach(el => el.remove()); confAudioEls = [];
   try {
-    const { Room, RoomEvent } = LivekitClient;
-    confRoom = new Room({
+    const { Room, RoomEvent, DisconnectReason } = LivekitClient;
+    const room = new Room({
       audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true },
     });
-    confRoom.on(RoomEvent.TrackSubscribed, (track) => {
-      if (track.kind === 'audio') {
-        const el = track.attach();
-        el.style.display = 'none';
-        document.body.appendChild(el);
-      }
+    confRoom = room;
+    room.on(RoomEvent.TrackSubscribed, (track) => {
+      if (stale() || track.kind !== 'audio') return;
+      const el = track.attach();
+      el.style.display = 'none';
+      document.body.appendChild(el);
+      confAudioEls.push(el);
     });
-    await confRoom.connect(lkUrl, token);
+    room.on(RoomEvent.Disconnected, (reason) => {
+      if (stale() || reason === DisconnectReason.CLIENT_INITIATED) return;
+      confLost(gen, `conference caduta (motivo ${reason ?? '?'})`);
+    });
+    await room.connect(lkUrl, confToken);
+    if (stale()) { room.disconnect().catch(() => {}); return; }
 
     // Abilita mic poi disabilita subito — crea il track già muto
-    await confRoom.localParticipant.setMicrophoneEnabled(true);
-    await confRoom.localParticipant.setMicrophoneEnabled(false);
+    await room.localParticipant.setMicrophoneEnabled(true);
+    await room.localParticipant.setMicrophoneEnabled(false);
 
     // Se mic è già aperto, sincronizza conference
     if (micOpen) {
@@ -871,38 +1151,61 @@ async function joinConference(token) {
       addLog("Conference: mic già aperto — conf mic sincronizzato", "warn");
     }
 
-    addLog("Conference: connesso ✓", "ok");
-    document.getElementById("lkLabel").textContent = "CONF ✓";
+    addLog(confRetry ? "Conference: rientrata ✓" : "Conference: connesso ✓", "ok");
+    confRetry = null;
+    if (link.lk === 'ok') document.getElementById("lkLabel").textContent = "CONF ✓";
   } catch(e) {
+    if (stale()) return;
     addLog("Errore conference: " + e.message, "err");
+    confLost(gen, 'collegamento conference fallito');
   }
+}
+
+function confLost(gen, why) {
+  if (gen !== confGen || !confToken) return;
+  const r = confRetry || (confRetry = { attempt: 0, timer: null });
+  clearTimeout(r.timer);
+  const delay = backoffDelay(r.attempt++);
+  addLog(`${why} — riprovo tra ${Math.round(delay / 1000)} s`, "warn");
+  r.timer = setTimeout(() => { if (gen === confGen) connectConfRoom(); }, delay);
 }
 
 async function leaveConference() {
+  confToken = null;
+  confGen++;
+  if (confRetry) { clearTimeout(confRetry.timer); confRetry = null; }
+  confAudioEls.forEach(el => el.remove()); confAudioEls = [];
   if (!confRoom) return;
-  await confRoom.disconnect();
+  const room = confRoom;
   confRoom = null;
   confTrack = null;
+  room.removeAllListeners();
+  await room.disconnect().catch(() => {});
   addLog("Conference: uscito", "warn");
-  document.getElementById("lkLabel").textContent = "VOCE ✓";
+  if (link.lk === 'ok') document.getElementById("lkLabel").textContent = "VOCE ✓";
 }
 
-// Visibility change
-document.addEventListener('visibilitychange', async () => {
-  if (document.visibilityState === 'visible') {
-    document.getElementById("silentAudio").play().catch(()=>{});
-    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
-    if (!wakeLock || wakeLock.released) {
-      try { wakeLock = await navigator.wakeLock.request('screen'); } catch(e) {}
-    }
-    // Resume keepalive AudioContext se sospeso da Android
-    if (keepaliveCtx?.state === 'suspended') {
-      keepaliveCtx.resume().catch(()=>{});
-      addLog('Mic keepalive ripristinato', 'warn');
-    }
-    if (!ws || ws.readyState !== WebSocket.OPEN) connectWS();
-    if (!lkRoom || lkRoom.state !== 'connected') connectLiveKit();
+// ---------------------------------------------------------------------------
+// RITORNO IN PRIMO PIANO (sblocco schermo, cambio app, notifica) — gestore unico
+// ---------------------------------------------------------------------------
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !serviceStarted) return;
+  document.getElementById("silentAudio").play().catch(()=>{});
+  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+  // Schermo acceso: il sistema lo rilascia in secondo piano; si riprende solo
+  // se il pulsante SCHERMO è su ACCESO
+  if (keepScreenOn && (!wakeLock || wakeLock.released)) requestWake();
+  // Resume keepalive AudioContext se sospeso da Android
+  if (keepaliveCtx?.state === 'suspended') {
+    keepaliveCtx.resume().catch(()=>{});
+    addLog('Mic keepalive ripristinato', 'warn');
   }
+  // Istruzioni: se la linea sembra aperta la si verifica subito con un ping;
+  // se si stava aspettando un nuovo tentativo, lo si fa ora
+  if (ws && ws.readyState === WebSocket.OPEN) { lastCheckAt = Date.now(); sendPing(); }
+  else if (wsRetry) retryNow('ws');
+  // Voce: niente doppioni se LiveKit si sta già riconnettendo da solo
+  if (!lkRoom && lkRetry) retryNow('lk');
 });
 
 // Avvia VU meter mic nell'overlay non appena la pagina è pronta
