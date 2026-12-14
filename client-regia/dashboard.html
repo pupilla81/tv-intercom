@@ -1125,7 +1125,7 @@ function onCueFired(m) {
 async function pollStatus() {
   try {
     const sent = Date.now(), t0 = performance.now();
-    const r = await fetch(`${S}/api/status`); status = await r.json();
+    const r = await fetch(`${S}/api/status`, { cache: 'no-store' }); status = await r.json();
     if (status.timeline) syncClock(status.timeline.server_time, (performance.now() - t0) / 1000);
     // Un evento WS arrivato durante la richiesta è più recente di questa risposta
     if (tlEventAt < sent) setTimeline(status.mode||'stt', status.timeline||null, false);
@@ -1140,8 +1140,11 @@ let tlEventAt = 0;      // ora locale dell'ultimo evento WS sulla timeline
 let clockSync = null;   // { offset: ora server − ora locale (s), rtt, at }
 let tcFps = (() => { try { return Number(localStorage.getItem('tc_fps')) === 50 ? 50 : 25; } catch(e) { return 25; } })();
 
+let lastServerTime = 0;   // ora del server più recente vista: una risposta più vecchia è riciclata
 function syncClock(serverTime, rtt) {
   if (serverTime == null) return;
+  if (serverTime < lastServerTime - 0.05) return;   // risposta vecchia (cache del browser): scartata
+  lastServerTime = Math.max(lastServerTime, serverTime);
   const now = Date.now(), offset = serverTime + (isFinite(rtt) ? rtt / 2 : 0) - now / 1000;
   // Tiene il campione con meno latenza; lo rinnova comunque ogni 30 s
   if (!clockSync || rtt <= clockSync.rtt * 1.5 || now - clockSync.at > 30000)

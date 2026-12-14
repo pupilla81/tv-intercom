@@ -44,7 +44,8 @@
 - `docs/cue-format.md` riallineato: formato piatto, trigger `time`, modalità dello show
 
 ### Fix
-- Timecode in ritardo di 1–5 s in una scheda duplicata di Chrome: la prima stima dell'orologio del server, presa dal messaggio di benvenuto del WebSocket, veniva trattata come esatta e i riallineamenti successivi venivano scartati per 30 s. Ora è provvisoria e il primo polling la sostituisce; la scheda si riallinea anche appena torna in primo piano
+- Timecode in ritardo di 1–5 s in una scheda duplicata di Chrome, causa vera: duplicando una scheda (come tornando indietro nella cronologia) Chrome riusa le risposte in memoria anche se vecchie, e la dashboard prendeva per buona una `/api/status` di qualche secondo prima. Ora il server manda `Cache-Control: no-store` su `/api/*` e sulle pagine della regia, la dashboard chiede lo stato con `cache: 'no-store'` e scarta le risposte più vecchie dell'ultima ora del server già vista. Effetto collaterale utile: dopo un aggiornamento la dashboard non richiede più `Ctrl+F5`
+- Prima correzione parziale dello stesso sintomo: la prima stima dell'orologio del server, presa dal messaggio di benvenuto del WebSocket, veniva trattata come esatta e i riallineamenti successivi venivano scartati per 30 s. Ora è provvisoria e il primo polling la sostituisce; la scheda si riallinea anche appena torna in primo piano
 - `goto-scene` non spostava mai il puntatore (confronto `scene_id` stringa/intero)
 - `goto-scene` e fire manuale usavano l'indice in `all_cues` invece che nella lista del `CueEngine`
 

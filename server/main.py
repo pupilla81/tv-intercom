@@ -97,6 +97,21 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 
 app.add_middleware(RequestLoggingMiddleware)
 
+class NoStoreMiddleware(BaseHTTPMiddleware):
+    """Il browser non deve mai riusare risposte API o la pagina della regia.
+    Chrome, duplicando una scheda o tornando indietro nella cronologia, riusa
+    le risposte in memoria anche se vecchie: una /api/status di qualche secondo
+    prima falsava l'orologio della dashboard (timecode in ritardo di 1–5 s)."""
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        if path.startswith("/api/") or (path.startswith("/regia/")
+                                        and (path.endswith("/") or path.endswith(".html"))):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+app.add_middleware(NoStoreMiddleware)
+
 # ---------------------------------------------------------------------------
 # Stato globale
 # ---------------------------------------------------------------------------
