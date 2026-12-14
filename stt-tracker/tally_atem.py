@@ -96,11 +96,27 @@ def scan_subnet(subnet: str):
     return found
 
 
+def _patch_pyatemmax():
+    """Correzione di un bug di PyATEMMax 1.0b9.
+
+    Il gestore del comando InCm ("inizializzazione completa") si chiama
+    `_handle_InCm`, ma la libreria cerca `_handleInCm`: non viene mai eseguito.
+    Così la fine dello stato iniziale veniva riconosciuta solo se l'ATEM mandava
+    per caso un pacchetto vuoto subito dopo, cosa rara quando trasmette di
+    continuo il timecode: la connessione riusciva al primo tentativo o al
+    quindicesimo, a caso.
+    """
+    from PyATEMMax.ATEMCommandHandlers import ATEMCommandHandlers as H
+    if not hasattr(H, "_handleInCm") and hasattr(H, "_handle_InCm"):
+        H._handleInCm = H._handle_InCm
+
+
 def open_switcher(ip: str, verbose: bool):
     """Crea l'oggetto PyATEMMax con i suoi log visibili e avvia la connessione.
     I log della libreria sono spenti di default: senza, un avviso come
     "switcher fully booked" (posti di connessione esauriti) non si vede."""
     import PyATEMMax
+    _patch_pyatemmax()
     sw = PyATEMMax.ATEMMax()
     # Buffer di ricezione più grande: all'avvio l'ATEM manda tutto il suo stato
     # in una raffica di pacchetti; se Windows ne scarta uno la libreria resta
@@ -119,9 +135,9 @@ def connection_failure_reason(sw, ip: str, timeout: float) -> str:
     """Dice a che punto si è fermata la connessione, per capire la causa."""
     if not getattr(sw, "switcherAlive", False):
         return (f"ATEM {ip}: nessuna risposta in {timeout:.0f} s. "
-                "Controlla IP e rete del PC. Quasi sempre è Windows Firewall: python.exe deve poter ricevere dalla rete dell'ATEM, anche se Windows l'ha classificata come Pubblica.")
+                "Controlla IP e rete del PC. Se si ripete, controlla il firewall del PC: vedi docs/tally-atem.md, capitolo Firewall.")
     if not getattr(sw, "handshakeStarted", False):
-        return (f"ATEM {ip}: risponde ma la connessione non parte. Quasi sempre è Windows Firewall: python.exe deve poter ricevere dalla rete dell'ATEM, anche se Windows l'ha classificata come Pubblica.")
+        return (f"ATEM {ip}: risponde ma la connessione non parte. Se si ripete, controlla il firewall del PC: vedi docs/tally-atem.md, capitolo Firewall.")
     detail = ""
     try:
         if not sw._initPayloadSent:
@@ -135,7 +151,7 @@ def connection_failure_reason(sw, ip: str, timeout: float) -> str:
     except Exception:
         pass
     return (f"ATEM {ip}: connessione iniziata ma lo stato del mixer non è arrivato "
-            f"completo in {timeout:.0f} s{detail}. Quasi sempre è Windows Firewall: python.exe deve poter ricevere dalla rete dell'ATEM, anche se Windows l'ha classificata come Pubblica.")
+            f"completo in {timeout:.0f} s{detail}. Se si ripete, controlla il firewall del PC: vedi docs/tally-atem.md, capitolo Firewall.")
 
 
 def available_inputs(switcher, candidate_inputs) -> set:

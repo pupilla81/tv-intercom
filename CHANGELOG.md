@@ -12,11 +12,13 @@
 ### Corretto
 - **App Android ferma alla versione vecchia della pagina operatore**: la WebView dell'app riusava dalla sua cache `operator-livekit.html` e non vedeva gli aggiornamenti del server. Ora le pagine e gli script di `/operator/` hanno `Cache-Control: no-cache`: a ogni apertura il telefono chiede al server se sono cambiate (se no, risposta 304 senza scaricarle di nuovo)
 - **Driver tally ATEM (`stt-tracker/tally_atem.py`), primo collegamento al mixer vero**:
-  - la connessione falliva sempre ("non raggiungibile"): PyATEMMax aspetta di default 1 s, troppo poco per l'handshake completo dell'ATEM. Ora 10 s, regolabile con `--timeout`
+  - la connessione falliva sempre ("non raggiungibile"): PyATEMMax aspetta di default 1 s, troppo poco per l'handshake completo dell'ATEM. Ora 5 s per tentativo, regolabile con `--timeout`
   - `--scan` dava falsi positivi (dopo l'ATEM vero risultavano "trovati" anche gli IP successivi): PyATEMMax riusa lo stesso socket UDP e i pacchetti in ritardo dell'ATEM venivano letti come risposte degli IP dopo. Ora un oggetto nuovo per ogni IP
   - tutti gli input risultavano OFF: PyATEMMax dà PROGRAM e PREVIEW come costanti (`input1`), non come numeri, e il confronto con il numero dell'input falliva sempre. Ora vengono convertiti
   - se l'ATEM non risponde o lo stato iniziale non arriva completo il driver riprova da solo con una connessione nuova (`--timeout` per tentativo, default 5 s; `--retries`, default all'infinito); buffer di ricezione UDP più grande
-  - se la connessione fallisce il driver dice dove si è fermata e indica la causa trovata sul campo: **Windows Firewall**, che lasciava passare le prime risposte dell'ATEM e bloccava il resto dello stato (stesso problema già visto con il vecchio atem-tally). `python.exe` deve poter ricevere dalla rete dell'ATEM, anche se Windows la classifica come Pubblica
+  - **connessione a caso (al primo tentativo o al quindicesimo): bug di PyATEMMax 1.0b9.** Il gestore del comando `InCm` (fine dello stato iniziale) si chiama `_handle_InCm` ma la libreria cerca `_handleInCm`, quindi non viene mai eseguito: la connessione si completava solo se l'ATEM mandava per caso un pacchetto vuoto subito dopo, raro mentre trasmette il timecode. Il driver aggiunge il gestore mancante all'avvio
+  - se la connessione fallisce il driver dice dove si è fermata e rimanda al capitolo Firewall della guida: Windows Firewall può bloccare le risposte dell'ATEM a `python.exe` (successo anche con il vecchio atem-tally), anche quando la rete è classificata come Pubblica
+  - nuova guida [`docs/tally-atem.md`](docs/tally-atem.md): avvio del driver, opzioni, mappatura, regole firewall per Windows, macOS e Linux, problemi comuni
   - log: `-v` passi principali, `-vv` ogni pacchetto dell'ATEM; nascoste le centinaia di righe sui comandi del firmware che PyATEMMax non conosce e quelle per ogni frame
 
 Invariati: nome dell'app sul telefono (manifest, "CAM N") e notifica push del service worker (non usata dal server).
