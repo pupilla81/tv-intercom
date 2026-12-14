@@ -1137,18 +1137,23 @@ let tcFps = (() => { try { return Number(localStorage.getItem('tc_fps')) === 50 
 
 function syncClock(serverTime, rtt) {
   if (serverTime == null) return;
-  const offset = serverTime + rtt / 2 - Date.now() / 1000, now = Date.now();
+  const now = Date.now(), offset = serverTime + (isFinite(rtt) ? rtt / 2 : 0) - now / 1000;
   // Tiene il campione con meno latenza; lo rinnova comunque ogni 30 s
   if (!clockSync || rtt <= clockSync.rtt * 1.5 || now - clockSync.at > 30000)
     clockSync = { offset, rtt, at: now };
 }
 const serverNow = () => Date.now() / 1000 + (clockSync ? clockSync.offset : 0);
+// Quando la scheda torna in primo piano si riallinea subito, senza aspettare il polling
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pollStatus(); });
 
 function setTimeline(mode, t, fromEvent) {
   tlMode = mode; tl = t;
   if (fromEvent) {
     tlEventAt = Date.now();
-    if (!clockSync && t && t.server_time != null) syncClock(t.server_time, 0);
+    // Stima provvisoria: un evento WS può arrivare in ritardo (pagina ancora in
+    // caricamento, scheda in secondo piano), quindi non è affidabile. Con rtt
+    // infinito il primo polling HTTP, misurato, la sostituisce subito.
+    if (!clockSync && t && t.server_time != null) syncClock(t.server_time, Infinity);
   }
   renderTlControls();
 }

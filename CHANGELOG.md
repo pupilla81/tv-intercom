@@ -39,6 +39,7 @@
 - `docs/cue-format.md` riallineato: formato piatto, trigger `time`, modalità dello show
 
 ### Fix
+- Timecode in ritardo di 1–5 s in una scheda duplicata di Chrome: la prima stima dell'orologio del server, presa dal messaggio di benvenuto del WebSocket, veniva trattata come esatta e i riallineamenti successivi venivano scartati per 30 s. Ora è provvisoria e il primo polling la sostituisce; la scheda si riallinea anche appena torna in primo piano
 - `goto-scene` non spostava mai il puntatore (confronto `scene_id` stringa/intero)
 - `goto-scene` e fire manuale usavano l'indice in `all_cues` invece che nella lista del `CueEngine`
 
