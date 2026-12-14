@@ -1,0 +1,176 @@
+"""
+timeline_engine.py
+------------------
+Motore della modalità Timeline: le cue scattano a istanti prestabiliti
+(trigger "time", campo at_seconds) contati da uno start unico (T0).
+
+Affiancato al CueEngine, senza modificarlo: usa la stessa callback
+on_cue_fired(FiredCue), quindi dispatcher, code per camera e TTS restano
+invariati.
+
+Principi:
+- Un solo start per show. Dopo uno stop serve reset() prima di ripartire.
+- L'orologio è sul server (time.monotonic): riferimento unico per tutti i client.
+- Le Cue sono gli stessi oggetti di state.all_cues: una cue scattata o saltata
+  a mano (cue.fired = True) viene saltata anche dal timeline.
+- Cue con lo stesso tempo escono insieme, nell'ordine del copione.
+- Gira come task asyncio nel loop del server (non in un thread): la callback
+  on_cue_fired usa asyncio.create_task.
+"""
+
+import asyncio
+import logging
+import time
+from typing import Callable, Optional
+
+from cue_engine import FiredCue
+from script_parser import Cue, format_seconds
+
+log = logging.getLogger("intercom.timeline")
+
+# Passo massimo di attesa: il loop si risveglia almeno così spesso per
+# accorgersi di cue scattate a mano o di uno stop.
+MAX_SLEEP = 0.25
+
+
+class TimelineEngine:
+    def __init__(
+        self,
+        cues: list[Cue],
+        on_cue_fired: Optional[Callable[[FiredCue], None]] = None,
+        on_finished: Optional[Callable[[], None]] = None,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        # Ordinamento stabile: a parità di tempo vale l'ordine del copione
+        self.cues = sorted(
+            (c for c in cues if c.trigger.type == "time"),
+            key=lambda c: c.trigger.at_seconds,
+        )
+        self.on_cue_fired = on_cue_fired
+        self.on_finished = on_finished
+        self._clock = clock
+        self._t0: Optional[float] = None          # clock() allo start
+        self._started_at: Optional[float] = None  # time.time() allo start (per i client)
+        self._task: Optional[asyncio.Task] = None
+        self._history: list[FiredCue] = []
+        self.finished: bool = False
+
+    # ------------------------------------------------------------------
+    # Stato
+    # ------------------------------------------------------------------
+    @property
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    @property
+    def started(self) -> bool:
+        return self._t0 is not None
+
+    @property
+    def elapsed(self) -> float:
+        """Secondi trascorsi da T0 (0 se non partito)."""
+        if self._t0 is None:
+            return 0.0
+        return max(0.0, self._clock() - self._t0)
+
+    @property
+    def next_cue(self) -> Optional[Cue]:
+        return next((c for c in self.cues if not c.fired), None)
+
+    def status(self) -> dict:
+        nxt = self.next_cue
+        return {
+            "running": self.running,
+            "started": self.started,
+            "finished": self.finished,
+            "started_at": self._started_at,     # epoch secondi (time.time) di T0
+            "server_time": time.time(),
+            "elapsed": round(self.elapsed, 3),
+            "cues_total": len(self.cues),
+            "cues_fired": sum(1 for c in self.cues if c.fired),
+            "next_cue_id": nxt.cue_id if nxt else None,
+            "next_at_seconds": nxt.trigger.at_seconds if nxt else None,
+        }
+
+    # ------------------------------------------------------------------
+    # Comandi
+    # ------------------------------------------------------------------
+    def start(self) -> None:
+        """Fissa T0 adesso e avvia l'orologio. Richiede un loop asyncio attivo."""
+        if self.running:
+            raise RuntimeError("Timeline già in corso")
+        if self.started:
+            raise RuntimeError("Timeline già avviata: fai reset prima di ripartire")
+        if not self.cues:
+            raise RuntimeError("Nessuna cue a tempo nel copione")
+        self._t0 = self._clock()
+        self._started_at = time.time()
+        self.finished = False
+        self._task = asyncio.get_running_loop().create_task(self._run())
+        log.info(f"⏱ Timeline START | {len(self.cues)} cue | "
+                 f"ultima a {format_seconds(self.cues[-1].trigger.at_seconds)}")
+
+    def stop(self) -> bool:
+        """Ferma l'orologio. Le cue già scattate restano tali. Ritorna True se era in corso."""
+        was_running = self.running
+        if self._task is not None:
+            self._task.cancel()
+        self._task = None
+        if was_running:
+            log.info(f"⏱ Timeline STOP a {format_seconds(self.elapsed)}")
+        return was_running
+
+    def reset(self) -> None:
+        """Ferma, azzera T0 e riarma tutte le cue a tempo."""
+        self.stop()
+        self._t0 = None
+        self._started_at = None
+        self.finished = False
+        for c in self.cues:
+            c.fired = False
+        self._history.clear()
+
+    # ------------------------------------------------------------------
+    # Loop
+    # ------------------------------------------------------------------
+    async def _run(self) -> None:
+        try:
+            while True:
+                nxt = self.next_cue
+                if nxt is None:
+                    self.finished = True
+                    log.info(f"⏱ Timeline FINITA a {format_seconds(self.elapsed)}")
+                    if self.on_finished:
+                        self.on_finished()
+                    return
+                wait = nxt.trigger.at_seconds - self.elapsed
+                if wait > 0:
+                    await asyncio.sleep(min(wait, MAX_SLEEP))
+                    continue
+                # Scatta tutte le cue già scadute (stesso tempo o ritardo del loop)
+                self._fire_due()
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            log.error(f"⏱ Timeline errore nel loop: {e}", exc_info=True)
+
+    def _fire_due(self) -> None:
+        now = self.elapsed
+        for cue in self.cues:
+            if cue.fired:
+                continue
+            if cue.trigger.at_seconds > now:
+                break
+            cue.fired = True
+            late_ms = (now - cue.trigger.at_seconds) * 1000
+            fc = FiredCue(
+                cue=cue,
+                matched_text=f"[T {format_seconds(cue.trigger.at_seconds)}]",
+                confidence=1.0,
+            )
+            self._history.append(fc)
+            log.info(f"⏱ {cue.cue_id} a {format_seconds(now)} "
+                     f"(previsto {format_seconds(cue.trigger.at_seconds)}, "
+                     f"ritardo {late_ms:.0f}ms)")
+            if self.on_cue_fired:
+                self.on_cue_fired(fc)

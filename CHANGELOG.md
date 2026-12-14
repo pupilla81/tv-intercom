@@ -1,3 +1,30 @@
+## [Unreleased] — feature/timeline — Modalità Timeline, step 1
+
+### Aggiunto
+- **Modalità Timeline** (cue a tempo da uno start unico T0), alternativa alla modalità STT:
+  - `script-parser/timeline_engine.py` — `TimelineEngine` affiancato al `CueEngine`, stessa callback `on_cue_fired`
+  - trigger `time` con `at_seconds` nel parser; modalità dello show decisa al caricamento (`stt` | `timeline`)
+  - `POST /api/timeline/start` (start manuale, `source` pronto per il rilevatore audio), `POST /api/timeline/stop`, `GET /api/timeline/status`
+  - comandi `timeline_start` / `timeline_stop` via `/ws/director`
+  - eventi regia `timeline_started`, `timeline_stopped`, `timeline_finished`; `cue_fired` con `trigger_type` e `at_seconds`
+- **Convertitore**: sintassi `[T mm:ss]` / `[T hh:mm:ss]` con decimali facoltativi, id `S<n>-T<nn>`
+- **Descrizione delle cue a tempo** (`[T 1:26 - Inizio ritornello]`): riferimento per la regia come per le manuali, per poterle scattare a mano sapendo a cosa si riferiscono
+- **Dashboard**: cue a tempo con badge TEMPO e orario + descrizione nella lista cue, nei pulsanti manuali, in "Prossimo cue" e nel prompter (blocco `time_desc`); conteggio TEMPO / MANUALI nel riquadro copione
+- **Errori chiari sul copione** (con numero di riga): tempo scritto male, `[T]` senza istruzioni, tempi fuori ordine, `[CAMx:]` fuori da un blocco `[T]`, copione misto battute + tempi
+- `cues_time` nei conteggi (`/api/status`, upload, convert); `at_seconds` in `/api/cues` e nel prompter
+- **Avviso cache TTS** in modalità Timeline (al caricamento e allo start), senza generare: la pre-generazione resta manuale
+
+### Modificato
+- Il copione viene validato **prima** di resettare lo show caricato e, per l'upload, prima di scriverlo su disco
+- `/ws/director`: un comando rifiutato risponde con `{"type": "error"}` invece di chiudere la connessione regia
+- `docs/cue-format.md` riallineato: formato piatto, trigger `time`, modalità dello show
+
+### Fix
+- `goto-scene` non spostava mai il puntatore (confronto `scene_id` stringa/intero)
+- `goto-scene` e fire manuale usavano l'indice in `all_cues` invece che nella lista del `CueEngine`
+
+---
+
 ## [0.12.0] - 2026-03-28 — Dashboard SETTINGS, STT live nel Prompter, fix conference e latch
 
 ### Aggiunto

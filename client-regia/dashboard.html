@@ -597,7 +597,7 @@ input[type=range].sl::-webkit-slider-thumb {
           <div class="si">
             <div class="si-row"><span class="si-lbl">TITOLO</span><span class="si-val a" id="si-title">—</span></div>
             <div class="si-row"><span class="si-lbl">CUE TOTALI</span><span class="si-val" id="si-tot">—</span></div>
-            <div class="si-row"><span class="si-lbl">AUTO / MANUALI</span><span class="si-val" id="si-split">—</span></div>
+            <div class="si-row"><span class="si-lbl" id="si-split-lbl">AUTO / MANUALI</span><span class="si-val" id="si-split">—</span></div>
             <div class="si-row"><span class="si-lbl">SCATTATI</span><span class="si-val g" id="si-fired">0</span></div>
             <div class="pbar"><div class="pfill" id="si-prog" style="width:0%"></div></div>
           </div>
@@ -1028,7 +1028,13 @@ function updateUI() {
   if(status.script_loaded) {
     document.getElementById('si-title').textContent = status.title||'—';
     document.getElementById('si-tot').textContent = status.cues_total||0;
-    document.getElementById('si-split').textContent = `${status.cues_auto||0} / ${status.cues_manual||0}`;
+    if (status.mode === 'timeline') {
+      document.getElementById('si-split-lbl').textContent = 'TEMPO / MANUALI';
+      document.getElementById('si-split').textContent = `${status.cues_time||0} / ${status.cues_manual||0}`;
+    } else {
+      document.getElementById('si-split-lbl').textContent = 'AUTO / MANUALI';
+      document.getElementById('si-split').textContent = `${status.cues_auto||0} / ${status.cues_manual||0}`;
+    }
     document.getElementById('si-fired').textContent = status.cues_fired||0;
     const pct = status.cues_total ? Math.round((status.cues_fired/status.cues_total)*100) : 0;
     document.getElementById('si-prog').style.width = pct+'%';
@@ -1089,14 +1095,29 @@ async function loadCues() {
   } catch(e) { addLog('Errore cue: '+e.message,'err'); }
 }
 
+// Tempo cue a tempo: 86 → "01:26", 3723 → "1:02:03"
+function fmtT(sec) {
+  if (sec == null) return '';
+  const w = Math.floor(sec), h = Math.floor(w/3600), m = Math.floor((w%3600)/60), s = w%60;
+  const p = n => String(n).padStart(2,'0');
+  const d = sec - w >= 0.05 ? '.' + Math.round((sec - w)*10) % 10 : '';
+  return (h ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`) + d;
+}
+// Etichetta di riferimento per la regia: battuta, descrizione manuale o "tempo · descrizione"
+function cueLabel(c) {
+  if (c.type === 'time') return `⏱ ${fmtT(c.at_seconds)}${c.trigger_text ? ' · ' + c.trigger_text : ''}`;
+  return c.trigger_text || c.cue_id;
+}
+
 function renderCueList() {
   const l = document.getElementById('cueList');
   if(!cues.length) { l.innerHTML='<div style="padding:18px 13px;color:var(--muted);font-size:9px;">Nessun cue</div>'; return; }
   l.innerHTML = cues.map(c => {
-    const tp = c.type==='line'?'auto':'manual';
+    const tp = c.type==='line'?'auto':(c.type==='time'?'time':'manual');
     const fired = c.fired;
     const cams = (c.cameras||[]).map(n=>`<span class="cam-chip">C${n}</span>`).join('');
-    const trig = c.trigger_text?(c.trigger_text.length>34?c.trigger_text.slice(0,31)+'…':c.trigger_text):c.cue_id;
+    const lbl = cueLabel(c);
+    const trig = lbl.length>34 ? lbl.slice(0,31)+'…' : lbl;
     const btns = !fired ? `
       <div style="display:flex;gap:4px;margin-top:4px;">
         <button class="fire-btn" onclick="fireCue('${c.cue_id}')">▶ FIRE</button>
@@ -1106,7 +1127,7 @@ function renderCueList() {
     return `<div class="ci ${fired?'fired':''}" id="ci-${c.cue_id}">
       <div class="ci-head">
         <span class="ci-id">${c.cue_id}</span>
-        <span class="ci-type ${fired?'fired':tp}">${fired?'SCATTATO':(tp==='auto'?'AUTO':'MANUALE')}</span>
+        <span class="ci-type ${fired?'fired':(tp==='auto'?'auto':'manual')}">${fired?'SCATTATO':(tp==='auto'?'AUTO':(tp==='time'?'TEMPO':'MANUALE'))}</span>
       </div>
       <div class="ci-trigger">${trig}</div>
       <div class="ci-cams">${cams}</div>${btns}
@@ -1119,9 +1140,10 @@ function renderManualCues() {
   const man = cues.filter(c=>c.type!=='line');
   if(!man.length) { el.innerHTML='<div style="font-size:9px;color:var(--muted);">Nessun cue manuale</div>'; return; }
   el.innerHTML = man.map(c=>`
-    <button class="btn w ${c.fired?'':'a'}" style="text-align:left;padding:5px 9px;font-size:9px;letter-spacing:1px;${c.fired?'opacity:.4':''}"
+    <button class="btn w ${c.fired?'':'a'}" style="text-align:left;padding:5px 9px;font-size:9px;letter-spacing:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${c.fired?'opacity:.4':''}"
+      title="${esc(c.cue_id + ' — ' + cueLabel(c))}"
       onclick="fireCue('${c.cue_id}')" ${c.fired?'disabled':''}>
-      ▶ ${c.cue_id} — ${(c.trigger_text||'').slice(0,28)}
+      ▶ ${c.cue_id} — ${esc(c.type==='time' ? cueLabel(c) : (c.trigger_text||''))}
     </button>`).join('');
 }
 
@@ -1180,7 +1202,7 @@ function updateNext(doScroll = true) {
   if(nb) nb.style.display='block';
   const ntxt = document.getElementById('ncb-txt');
   const ncams = document.getElementById('ncb-cams');
-  if(ntxt) ntxt.textContent = next.trigger_text||next.cue_id;
+  if(ntxt) ntxt.textContent = cueLabel(next);
   if(ncams) ncams.innerHTML = (next.cameras||[]).map(n=>`<span class="cam-chip">C${n}</span>`).join('');
   document.querySelectorAll('.ci.next').forEach(el=>el.classList.remove('next'));
   const el = document.getElementById(`ci-${next.cue_id}`);
@@ -1261,6 +1283,12 @@ function renderScript() {
 
       case 'manual_desc': {
         html += `<div class="p-narrator">⚑ ${esc(block.text)}</div>`;
+        lastChar = null;
+        break;
+      }
+
+      case 'time_desc': {
+        html += `<div class="p-narrator">⏱ ${fmtT(block.at_seconds)}${block.text ? ' · ' + esc(block.text) : ''}</div>`;
         lastChar = null;
         break;
       }
