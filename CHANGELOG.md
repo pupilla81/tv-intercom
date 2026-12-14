@@ -1,3 +1,33 @@
+## [0.15.0] - 2026-12-15 — Recupero della connessione
+
+Branch `feature/hardening` (punti 10.2a e 10.2b di `claude/features-evaluation.md`). Da provare sul campo prima del merge in `main`.
+
+### Aggiunto
+- **Intercom-board, riconnessione automatica delle room LiveKit**: prima, su `Disconnected`, la regia scriveva solo nel log e la camera restava muta fino al ricaricamento della pagina. Ora ogni room (cam1…camN e general) si ricollega da sola:
+  - le cadute brevi le recupera LiveKit stesso (`Reconnecting`/`Reconnected`, stessa room e stesso microfono)
+  - se LiveKit rinuncia, la room viene chiusa del tutto (listener, audio, microfono) e si rientra con un **token nuovo** (i token durano 4 h), con attese crescenti 1-2-4-8-15 s (±20%, così le room non ripartono tutte insieme); dopo 60 s di tentativi falliti la camera passa a rosso ma si continua a riprovare ogni 15 s
+  - una room che fallisce già al primo collegamento ora viene ritentata (prima restava persa)
+  - **stato nella matrice**, che vale più di OFFLINE/STANDBY: COLLEGO…, RICONNESSIONE (arancio tratteggiato), SCOLLEGATA (rosso), ALTRA REGIA (la stessa room aperta da un altro pannello regia: nessun tentativo automatico, per non buttarsi fuori a vicenda). Toccare una camera scollegata la ricollega subito invece di trasmettere
+  - intestazione con il conteggio delle room e pulsante **↻ RICOLLEGA TUTTO** quando qualcosa è scollegato; nuovo tentativo immediato quando torna la rete (`online`) o la pagina torna in primo piano
+  - **canale chiuso dopo una caduta** (decisione 15/12/2026): un canale in TX (PTT o latch) si chiude quando la sua room cade e resta chiuso al rientro; si riapre dalla matrice
+  - conference: se la room cade, la regia rientra da sola con lo stesso token finché la conference resta aperta
+- **App operatore (`operator-livekit.html`), connessione controllata e banner a tre stati**:
+  - **controllo del pong**: ping ogni 5 s; se la risposta non arriva entro 8 s la connessione istruzioni è considerata bloccata (tipico su rete mobile: il telefono la crede aperta ma non passa niente) e se ne apre subito un'altra. Se il telefono ha rallentato i timer (pagina in secondo piano) non scatta il falso allarme: si riparte con un ping nuovo. Al ritorno in primo piano la linea viene verificata subito
+  - attese crescenti 1-2-4-8-15 s per istruzioni e voce, al posto dei tentativi fissi ogni 3–5 s; una sola connessione alla volta (prima il ritorno in primo piano o il tasto ↻ potevano aprirne due)
+  - voce: usa le riconnessioni brevi di LiveKit; se LiveKit rinuncia chiude tutto (room, microfono, VU meter, audio) e rientra con un token nuovo. Prima ogni tentativo lasciava aperti room e microfoni vecchi
+  - **banner in alto**: verde COLLEGATO ✓ per 3 s quando torna tutto a posto, giallo RICONNESSIONE IN CORSO… (dice se mancano istruzioni, voce o entrambe), rosso NON RIESCO A COLLEGARMI dopo 60 s con il pulsante **↻ RIENTRA** (azzera le attese e ricollega subito tutto); i tasti ↻ sui badge fanno lo stesso
+  - **camera aperta su un altro dispositivo**: banner rosso dedicato e nessun tentativo automatico, sia per la voce (`DUPLICATE_IDENTITY` di LiveKit) sia per le istruzioni (il server chiude la connessione vecchia con il codice 4000); RIENTRA la riprende su questo telefono. Prima i due telefoni avrebbero continuato a buttarsi fuori a vicenda
+  - **microfono chiuso dopo una caduta della voce** (decisione 15/12/2026): riparte sempre chiuso con TOCCA PER PARLARE, anche se prima era aperto. Durante una riconnessione breve di LiveKit resta com'era
+  - conference: se la room cade, l'operatore rientra da solo con lo stesso token finché la regia non la chiude
+
+### Corretto
+- **Server, camera senza istruzioni dopo una riconnessione**: quando la PWA si ricollegava, la chiusura (anche molto più tardi) della connessione vecchia toglieva dalla lista la camera **nuova** e ne fermava la coda delle cue: il telefono restava verde ma le istruzioni non arrivavano più. Ora si toglie solo la connessione ancora registrata, e la vecchia viene chiusa subito dal server (codice 4000, in background). Stessa correzione per un invio fallito a una camera già riconnessa
+- **Schermo sempre acceso** (`operator-livekit.html`): la ripresa al ritorno in primo piano c'era già, ma due volte, e uno dei due gestori ignorava il pulsante SCHERMO: con SCHERMO NORMALE, dopo un cambio app lo schermo tornava sempre acceso. Ora un solo gestore, che rispetta il pulsante e parte solo dopo ENTRA IN SERVIZIO
+- Audio delle room: gli elementi `<audio>` vengono tolti quando un track sparisce o la room si chiude (prima restavano nella pagina a ogni riconnessione)
+
+### Modificato
+- `livekit-client` caricato dal CDN alla versione fissa **2.26.3** (prima senza versione, cioè sempre l'ultima) in `operator-livekit.html` e `intercom-board.html`: le riconnessioni dipendono da come la libreria gestisce questi eventi, e una versione nuova non deve arrivare senza essere provata
+
 ## [0.14.1] - 2026-12-14 — Chiavi fuori dal codice
 
 ### Sicurezza
