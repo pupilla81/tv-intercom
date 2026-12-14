@@ -1,4 +1,6 @@
-## [Unreleased] — feature/timeline — Modalità Timeline, step 1
+## [0.13.0] - 2026-12-14 — Modalità Timeline
+
+Unita in `main` insieme al lavoro del branch `feature/tally` (tally ATEM), da cui `feature/timeline` era partito. Guida d'uso: [`docs/timeline.md`](docs/timeline.md).
 
 ### Aggiunto
 - **Modalità Timeline** (cue a tempo da uno start unico T0), alternativa alla modalità STT:
@@ -35,6 +37,8 @@
   - le cue scadute mentre il server era spento sono segnate come uscite senza inviarle (una cue persa non ha più validità) e vengono elencate nel log
   - la dashboard, ricollegandosi, mostra l'avviso del riavvio con le cue saltate
   - il file viene tolto quando si carica un copione STT o si cancella il copione; è escluso da git
+- Durata minima del rilevatore a partire da 5 ms (prima 20), per le subtracce click
+- `docs/timeline.md`: guida d'uso della modalità Timeline
 - `POST /api/timeline/start` accetta `lead_ms` (0–10000); l'evento `timeline_started` lo riporta
 - **Svuota cache audio del copione** in SETTINGS → TTS: cancella (memoria e disco) gli audio generati per il copione caricato, con conferma; gli altri copioni non vengono toccati. Serve a rifare le voci dopo un cambio di voce o di parametri. Riga di stato "N/M audio pronti" del copione caricato. Endpoint `GET /api/tts/cache` e `POST /api/tts/cache/clear-script`, evento regia `tts_cache_cleared`
 - Il pulsante **⟳ RIGENERA** diventa **⟳ PRE-GENERA**: genera solo gli audio mancanti (era già così, ma il nome faceva pensare a una rigenerazione completa)
