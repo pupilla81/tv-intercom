@@ -1496,7 +1496,13 @@ async def ws_camera(websocket: WebSocket, camera_id: int):
             msg = json.loads(data)
 
             if msg.get("type") == "ping":
-                state.camera_last_ping[camera_id] = time.time()
+                now = time.time()
+                gap = now - state.camera_last_ping.get(camera_id, now)
+                if gap > 10:
+                    # Diagnostica: l'app manda un ping ogni 5 s; un buco lungo vuol dire
+                    # telefono che rallenta o congela l'app (es. schermo bloccato)
+                    log.warning(f"📡 CAM{camera_id} ping dopo {gap:.0f}s di silenzio")
+                state.camera_last_ping[camera_id] = now
                 await websocket.send_text(json.dumps({"type": "pong"}))
 
             elif msg.get("type") == "replay":

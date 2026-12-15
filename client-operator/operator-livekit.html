@@ -461,6 +461,7 @@ async function startMicKeepalive() {
       latencyHint: 'interactive',
     });
     await keepaliveCtx.resume();
+    keepaliveCtx.onstatechange = () => diagLog(`audio di sistema: ${keepaliveCtx?.state}`);
 
     // Loopback silenzioso: mic → gain(0) → destination
     // Android vede mic occupato da un AudioContext attivo → non lo sospende
@@ -534,7 +535,7 @@ function addLog(msg, type = "") {
   e.innerHTML = `<span class="log-time">${t}</span><span class="log-msg ${type}">${msg}</span>`;
   c.appendChild(e);
   c.scrollTop = c.scrollHeight;
-  while (c.children.length > 30) c.removeChild(c.firstChild);
+  while (c.children.length > 60) c.removeChild(c.firstChild);
 }
 
 // ---------------------------------------------------------------------------
@@ -647,6 +648,41 @@ let wsRetry = null, lkRetry = null;   // { attempt, since, timer } mentre si rip
 let wsGen = 0, lkGen = 0;             // generazione: gli eventi di connessioni vecchie vengono ignorati
 let lkAudioEls = [];
 let okBannerTimer = null;
+
+// ---------------------------------------------------------------------------
+// DIAGNOSTICA SECONDO PIANO (0.15.0): cosa succede a schermo bloccato.
+// Al ritorno in primo piano scrive un riepilogo nel LOG.
+// ---------------------------------------------------------------------------
+const diag = { hiddenAt: 0, pings: 0, pongs: 0, lastMsgAt: 0, maxGap: 0, lastTick: 0, tick: null };
+function diagLog(msg, type = 'warn', always = false) {
+  if (always || document.hidden) addLog('🔎 ' + msg, type);
+}
+document.addEventListener('visibilitychange', () => {
+  if (!serviceStarted) return;
+  if (document.hidden) {
+    Object.assign(diag, { hiddenAt: Date.now(), pings: 0, pongs: 0, maxGap: 0, lastTick: Date.now() });
+    addLog('🔎 in secondo piano', '');
+    // Misura quanto il telefono rallenta i timer della pagina
+    clearInterval(diag.tick);
+    diag.tick = setInterval(() => {
+      const now = Date.now();
+      diag.maxGap = Math.max(diag.maxGap, now - diag.lastTick);
+      diag.lastTick = now;
+    }, 1000);
+  } else if (diag.hiddenAt) {
+    clearInterval(diag.tick);
+    const now = Date.now();
+    diag.maxGap = Math.max(diag.maxGap, now - diag.lastTick);
+    const min = ((now - diag.hiddenAt) / 60000).toFixed(1);
+    const last = diag.lastMsgAt ? `${Math.round((now - diag.lastMsgAt) / 1000)} s fa` : 'mai';
+    addLog(`🔎 di nuovo in primo piano dopo ${min} min — ping inviati ${diag.pings}, risposte ${diag.pongs}, ` +
+           `pausa timer max ${Math.round(diag.maxGap / 1000)} s, ultimo messaggio dal server ${last}, ` +
+           `istruzioni ${ws ? ['in apertura', 'aperte', 'in chiusura', 'chiuse'][ws.readyState] : 'assenti'}, voce ${lkRoom?.state || 'assente'}`,
+           diag.pongs < diag.pings ? 'err' : 'ok');
+    diag.hiddenAt = 0;
+  }
+});
+document.getElementById('silentAudio').addEventListener('pause', () => diagLog('audio silenzioso fermato dal sistema'));
 
 function backoffDelay(attempt) {
   const base = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
@@ -779,6 +815,11 @@ function connectWS() {
   sock.onmessage = (event) => {
     if (gen !== wsGen) return;
     pingSentAt = 0;          // qualunque messaggio prova che la linea è viva
+    diag.lastMsgAt = Date.now();
+    if (document.hidden) {
+      if (event.data === '{"type": "pong"}' || event.data === '{"type":"pong"}') diag.pongs++;
+      else diagLog(typeof event.data === 'string' ? `ricevuto in secondo piano: ${event.data.slice(0, 40)}` : 'ricevuto audio istruzione in secondo piano');
+    }
     if (typeof event.data === "string") {
       const msg = JSON.parse(event.data);
       if (msg.type === "instruction" || msg.type === "instruction_text") {
@@ -832,6 +873,7 @@ function stopHeartbeat() {
 function sendPing() {
   try { ws.send(JSON.stringify({ type: "ping" })); } catch (e) { return; }
   pingSentAt = lastPingAt = Date.now();
+  if (document.hidden) diag.pings++;
 }
 function checkHeartbeat() {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -861,6 +903,8 @@ async function playAudioBlob(blob) {
     const ab  = await blob.arrayBuffer();
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
     await ctx.resume();
+    if (ctx.state !== 'running') diagLog(`audio istruzione NON riprodotto: AudioContext ${ctx.state}`, 'err', true);
+    else if (document.hidden) diagLog('audio istruzione avviato (in secondo piano)');
     const buf = await ctx.decodeAudioData(ab);
     const src = ctx.createBufferSource();
     src.buffer = buf;
@@ -871,7 +915,7 @@ async function playAudioBlob(blob) {
     const url = URL.createObjectURL(blob);
     const a = new Audio(url);
     a.onended = () => URL.revokeObjectURL(url);
-    a.play();
+    a.play().catch(err => diagLog(`audio istruzione NON riprodotto: ${err.name}`, 'err', true));
   }
 }
 
@@ -957,6 +1001,10 @@ async function connectLiveKit() {
     room.on(RoomEvent.TrackUnsubscribed, (track) => {
       track.detach().forEach(el => { el.remove(); lkAudioEls = lkAudioEls.filter(x => x !== el); });
     });
+    room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+      if (!stale()) diagLog(`voce: riproduzione audio ${room.canPlaybackAudio ? 'permessa' : 'BLOCCATA dal sistema'}`, room.canPlaybackAudio ? 'ok' : 'err', true);
+    });
+    room.on(RoomEvent.ConnectionStateChanged, (st) => { if (!stale()) diagLog(`voce: stato ${st}`); });
 
     // Notifica quando la regia parla
     room.on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
