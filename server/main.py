@@ -1555,7 +1555,8 @@ async def _camera_ws_gone(camera_id: int, websocket: WebSocket):
     resterebbe senza istruzioni pur risultando collegata sul telefono).
     """
     if state.operator_connections.get(camera_id) is not websocket:
-        log.info(f"📷 CAM{camera_id} chiusa vecchia connessione (già sostituita)")
+        log.info(f"📷 CAM{camera_id} chiusa una connessione non più registrata "
+                 f"(sostituita da una nuova o già tolta dal controllo dei ping)")
         return
     state.operator_connections.pop(camera_id, None)
     state.camera_last_ping.pop(camera_id, None)

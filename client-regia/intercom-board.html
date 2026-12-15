@@ -903,6 +903,36 @@ function updateCamOnline(camId, online) {
   renderCamState(camId);
 }
 
+// Istruzioni collegate secondo il server (/ws/director): se l'operatore è nella
+// room voce ma il server ha chiuso le sue istruzioni, l'app è ferma (es. telefono
+// che la congela a schermo bloccato: la sessione voce resta su ma non passa nulla).
+const APP_DOWN_GRACE_MS = 4000;   // evita falsi allarmi mentre l'app si sta collegando
+let instrKnown = false;           // stato del server ricevuto e linea regia su
+let instrOnline = new Set();
+let instrMissingSince = {};       // camId -> ora da cui le istruzioni mancano
+let appDownLogged = {};
+function setInstrOnline(list) {
+  instrOnline = new Set((list || []).map(Number));
+  const now = Date.now();
+  for (let i = 1; i <= NUM_CAMS; i++) {
+    if (instrOnline.has(i)) { delete instrMissingSince[i]; appDownLogged[i] = false; }
+    else if (!instrMissingSince[i]) {
+      instrMissingSince[i] = now;
+      setTimeout(() => renderCamState(i), APP_DOWN_GRACE_MS + 100);
+    }
+    renderCamState(i);
+  }
+}
+function setInstrKnown(known) {
+  instrKnown = known;
+  if (!known) instrMissingSince = {};
+  for (let i = 1; i <= NUM_CAMS; i++) renderCamState(i);
+}
+function appDown(camId) {
+  return instrKnown && camOnline[camId] && !instrOnline.has(camId)
+    && instrMissingSince[camId] && Date.now() - instrMissingSince[camId] >= APP_DOWN_GRACE_MS;
+}
+
 // Unico punto che scrive lo stato del tasto camera.
 // Priorità: collegamento della regia > TX della regia > presenza operatore.
 const LINK_TEXT = {
@@ -918,7 +948,8 @@ function renderCamState(camId) {
   if (!btn || !stateEl) return;
   const link = roomLink[`cam${camId}`];   // undefined = regia non ancora entrata
   btn.classList.toggle('link-reconnecting', ['connecting', 'reconnecting', 'retry'].includes(link));
-  btn.classList.toggle('link-down', ['failed', 'elsewhere'].includes(link));
+  const down = appDown(camId) && link === 'ok';
+  btn.classList.toggle('link-down', ['failed', 'elsewhere'].includes(link) || down);
   if (link && link !== 'ok') {
     const [txt, tip] = LINK_TEXT[link] || ['—', ''];
     stateEl.textContent = txt;
@@ -928,6 +959,14 @@ function renderCamState(camId) {
     return;
   }
   btn.title = camLabel(camId);
+  if (down) {
+    stateEl.textContent = 'APP FERMA';
+    stateEl.style.color = '';
+    btn.style.borderColor = '';
+    btn.title = `${camLabel(camId)} — l'operatore risulta nella room voce, ma la sua app non risponde al server: non riceve istruzioni né voce (es. telefono che ha fermato l'app a schermo bloccato)`;
+    if (!appDownLogged[camId]) { appDownLogged[camId] = true; log(`${camLabel(camId)}: APP FERMA — non risponde al server, non sente regia né istruzioni`, 'err'); }
+    return;
+  }
   if (activeChannels.has(`cam${camId}`)) {
     stateEl.textContent = 'TX ATTIVO';
     stateEl.style.color = '';
@@ -1575,6 +1614,7 @@ function tallyLost(gen, why) {
   dropTallyWS();
   if (!tallyLostAt) { tallyLostAt = Date.now(); log(`Monitor tally: ${why} — riconnessione…`, 'warn'); }
   setTallyStale(true);
+  setInstrKnown(false);
   const d = backoffDelay(tallyAttempt++);
   clearTimeout(tallyWsRetry);
   tallyWsRetry = setTimeout(() => { if (gen === tallyGen) connectTallyWS(); }, d);
@@ -1629,8 +1669,16 @@ function connectTallyWS() {
     try {
       const m = JSON.parse(e.data);
       if (m.type === 'tally') applyTallySnapshot(m);
-      else if (m.type === 'init' && m.camera_labels) setCamLabels(m.camera_labels);
+      else if (m.type === 'init') {
+        if (m.camera_labels) setCamLabels(m.camera_labels);
+        instrKnown = true;
+        setInstrOnline(m.cameras_online);
+      }
       else if (m.type === 'camera_labels') setCamLabels(m.labels);
+      else if (m.type === 'camera_connected' || m.type === 'camera_disconnected') {
+        if (m.type === 'camera_connected' && appDownLogged[m.camera]) log(`${camLabel(m.camera)}: app di nuovo attiva`, 'ok');
+        setInstrOnline(m.cameras_online);
+      }
     } catch (x) {}
   };
 }
