@@ -724,8 +724,8 @@ function startKeepaliveTone() {
   }
 }
 let kaIndex = (() => {
-  try { const i = KEEPALIVE_LEVELS.findIndex(l => l.label === localStorage.getItem('tvi_keepalive')); return i >= 0 ? i : 2; }
-  catch (e) { return 2; }
+  try { const i = KEEPALIVE_LEVELS.findIndex(l => l.label === localStorage.getItem('tvi_keepalive')); return i >= 0 ? i : 3; }   // predefinito -40 dB (provato sull'Honor 400)
+  catch (e) { return 3; }
 })();
 function applyKeepalive() {
   const lvl = KEEPALIVE_LEVELS[kaIndex];

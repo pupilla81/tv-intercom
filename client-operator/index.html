@@ -213,9 +213,9 @@ function updateTestVolume(val) {
 // ---------------------------------------------------------------------------
 function startSilentAudio() {
   const el = document.getElementById("silentAudio");
-  el.volume = 0.316;   // tono inaudibile a 19 kHz, -50 dBFS (0.15.0): audio vero, non zeri
+  el.volume = 1;   // tono inaudibile a 19 kHz, -40 dBFS (0.15.0): audio vero, non zeri
   el.play()
-    .then(() => addLog("Sottofondo attivo (-50 dB, inaudibile)", "ok"))
+    .then(() => addLog("Sottofondo attivo (-40 dB, inaudibile)", "ok"))
     .catch(e => addLog("Silent audio: " + e.message, "warn"));
 }
 
