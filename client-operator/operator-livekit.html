@@ -217,10 +217,10 @@ body[data-tally="program"] .ptt-btn.active .ptt-label { color:#fff; }
 <body>
 
 <!-- Silent audio loop — Spotify approach -->
-<!-- Sottofondo che tiene l'app "in riproduzione" (0.15.0): tono a 19 kHz, inaudibile.
-     Prima puntava a silent.mp3, che non esisteva: il sottofondo non partiva mai e alcuni
-     telefoni (Honor/MagicOS) congelano dopo ~1 min un'app che non produce audio vero. -->
-<audio id="silentAudio" loop preload="auto" style="display:none" src="/operator/keepalive.wav"></audio>
+<!-- Elemento lasciato per gli handler MediaSession, ma senza file: un <audio> che suona
+     di continuo prende il "fuoco audio" di Android e toglie la voce della regia (prova Honor
+     15/12/2026). Il sottofondo che tiene sveglia l'app ora è un tono Web Audio (startKeepaliveTone). -->
+<audio id="silentAudio" loop preload="none" style="display:none"></audio>
 
 <!-- Unlock overlay -->
 <div id="overlay">
@@ -553,10 +553,7 @@ async function unlock() {
 
   // Avvia silent audio (Spotify approach)
   const silent = document.getElementById("silentAudio");
-  applyKeepalive();
-  silent.play()
-    .then(() => addLog(`Sottofondo attivo (${KEEPALIVE_LEVELS[kaIndex].label})`, 'ok'))
-    .catch(e => addLog('Sottofondo non avviato: ' + e.message, 'err'));
+  startKeepaliveTone();
 
   // MediaSession
   if ('mediaSession' in navigator) {
@@ -565,8 +562,8 @@ async function unlock() {
     });
     inService = true;
     navigator.mediaSession.playbackState = 'playing';
-    navigator.mediaSession.setActionHandler('play',  () => silent.play());
-    navigator.mediaSession.setActionHandler('pause', () => silent.play());
+    navigator.mediaSession.setActionHandler('play',  () => {});
+    navigator.mediaSession.setActionHandler('pause', () => {});
     // ⏮ MIC ON — ⏭ MIC OFF (funziona con schermo bloccato)
     navigator.mediaSession.setActionHandler('previoustrack', () => {
       micOn();
@@ -688,31 +685,57 @@ document.addEventListener('visibilitychange', () => {
     diag.hiddenAt = 0;
   }
 });
-document.getElementById('silentAudio').addEventListener('pause', () => diagLog('sottofondo fermato dal sistema'));
-document.getElementById('silentAudio').addEventListener('error', () => addLog('Sottofondo: file non caricato', 'err'));
-
-// Livello del sottofondo (file a -40 dBFS, scalato dal volume dell'elemento).
-// Pulsante SOTTOFONDO nel LOG, per trovare il livello minimo che basta al telefono.
+// ---------------------------------------------------------------------------
+// SOTTOFONDO (0.15.0): tono a 19 kHz, inaudibile, suonato con Web Audio.
+// Alcuni telefoni (Honor/MagicOS) congelano dopo ~1 min un'app che non produce
+// audio vero. Web Audio esce dalla stessa strada della voce WebRTC (che tiene
+// sveglia l'app) e, a differenza di un elemento <audio>, non chiede ad Android
+// il fuoco audio, quindi non toglie la voce della regia.
+// Pulsante SOTTOFONDO nel LOG per scegliere il livello minimo che basta.
+// ---------------------------------------------------------------------------
 const KEEPALIVE_LEVELS = [
-  { label: 'SPENTO', vol: 0 },          // come prima: solo zeri
-  { label: '-60 dB', vol: 0.1 },
-  { label: '-50 dB', vol: 0.316 },
-  { label: '-40 dB', vol: 1 },
+  { label: 'SPENTO', amp: 0 },
+  { label: '-60 dB', amp: 0.001 },
+  { label: '-50 dB', amp: 0.00316 },
+  { label: '-40 dB', amp: 0.01 },
 ];
+let kaCtx = null, kaGain = null;
+function startKeepaliveTone() {
+  if (kaCtx) return;
+  try {
+    kaCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (kaCtx.sampleRate < 44100) {
+      // a frequenze di campionamento basse il tono diventerebbe udibile
+      addLog(`Sottofondo non avviato: audio a ${kaCtx.sampleRate} Hz`, 'err');
+      kaCtx.close(); kaCtx = null; return;
+    }
+    const osc = kaCtx.createOscillator();
+    osc.frequency.value = 19000;
+    kaGain = kaCtx.createGain();
+    osc.connect(kaGain);
+    kaGain.connect(kaCtx.destination);
+    osc.start();
+    kaCtx.onstatechange = () => diagLog(`sottofondo: ${kaCtx?.state}`, kaCtx?.state === 'running' ? 'ok' : 'err', true);
+    applyKeepalive();
+    kaCtx.resume().catch(() => {});
+    addLog(`Sottofondo attivo (${KEEPALIVE_LEVELS[kaIndex].label})`, 'ok');
+  } catch (e) {
+    addLog('Sottofondo non avviato: ' + e.message, 'err');
+  }
+}
 let kaIndex = (() => {
   try { const i = KEEPALIVE_LEVELS.findIndex(l => l.label === localStorage.getItem('tvi_keepalive')); return i >= 0 ? i : 2; }
   catch (e) { return 2; }
 })();
 function applyKeepalive() {
   const lvl = KEEPALIVE_LEVELS[kaIndex];
-  document.getElementById('silentAudio').volume = lvl.vol;
+  if (kaGain) kaGain.gain.value = lvl.amp;
   document.getElementById('kaBtn').textContent = `SOTTOFONDO ${lvl.label}`;
 }
 function cycleKeepalive() {
   kaIndex = (kaIndex + 1) % KEEPALIVE_LEVELS.length;
   try { localStorage.setItem('tvi_keepalive', KEEPALIVE_LEVELS[kaIndex].label); } catch (e) {}
   applyKeepalive();
-  if (serviceStarted) document.getElementById('silentAudio').play().catch(() => {});
   addLog(`Sottofondo: ${KEEPALIVE_LEVELS[kaIndex].label}`, 'warn');
 }
 applyKeepalive();
@@ -1278,7 +1301,7 @@ async function leaveConference() {
 // ---------------------------------------------------------------------------
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible' || !serviceStarted) return;
-  document.getElementById("silentAudio").play().catch(()=>{});
+  if (kaCtx?.state !== 'running') kaCtx?.resume().catch(() => {});
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
   // Schermo acceso: il sistema lo rilascia in secondo piano; si riprende solo
   // se il pulsante SCHERMO è su ACCESO
