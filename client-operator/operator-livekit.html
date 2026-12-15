@@ -60,6 +60,14 @@ body {
   align-items:center; justify-content:center; gap:6px; transition:all 0.1s;
 }
 .replay-btn:active { background:#00A8FF11; border-color:var(--accent); }
+/* Riga RIASCOLTA + CHIAMA REGIA (0.16.0) */
+.btn-row { display:flex; gap:10px; width:100%; max-width:340px; }
+.btn-row .replay-btn { flex:1; max-width:none; }
+.call-btn.sent { border-color:var(--orange); background:#ff950015; }
+.call-btn.sent .call-txt { color:var(--orange) !important; animation:pulse 1s infinite; }
+/* Microfono chiuso dalla regia */
+.ptt-btn.regia-muted { border-color:var(--red) !important; background:#ff174412 !important; }
+.ptt-btn.regia-muted .ptt-label { color:var(--red) !important; }
 
 .log-box { width:100%; background:var(--surface); border:1px solid var(--border); border-radius:8px; overflow:hidden; }
 .log-header { padding:6px 14px; font-size:10px; letter-spacing:3px; color:var(--muted); border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; }
@@ -304,11 +312,17 @@ body[data-tally="program"] .ptt-btn.active .ptt-label { color:#fff; }
   <span class="mic-vu-lbl" id="micVuPct" style="text-align:right"></span>
 </div>
 
-<!-- Replay last instruction -->
-<button class="replay-btn" onclick="requestReplay()">
-  <span style="font-size:24px">↩</span>
-  <span style="font-size:10px;letter-spacing:3px;color:var(--muted)">RIASCOLTA</span>
-</button>
+<!-- Riascolta l'ultima istruzione + chiama la regia senza parlare -->
+<div class="btn-row">
+  <button class="replay-btn" onclick="requestReplay()">
+    <span style="font-size:24px">↩</span>
+    <span style="font-size:10px;letter-spacing:3px;color:var(--muted)">RIASCOLTA</span>
+  </button>
+  <button class="replay-btn call-btn" id="callBtn" onclick="sendCall()" title="Chiama la regia senza parlare: la tua camera lampeggia in regia">
+    <span style="font-size:24px">📣</span>
+    <span class="call-txt" id="callTxt" style="font-size:10px;letter-spacing:3px;color:var(--muted)">CHIAMA REGIA</span>
+  </button>
+</div>
 
 <div class="log-box">
   <div class="log-header">LOG <button id="kaBtn" onclick="cycleKeepalive()" title="Livello del sottofondo inaudibile che tiene sveglia l'app a schermo bloccato">SOTTOFONDO</button></div>
@@ -891,6 +905,8 @@ function connectWS() {
       } else if (msg.type === "camera_label") {
         if ((msg.label || "") !== camName) addLog(msg.label ? `Nome camera: ${msg.label}` : "Nome camera rimosso", "ok");
         applyCamName(msg.label);
+      } else if (msg.type === "regia_mute") {
+        applyRegiaMute(!!msg.muted, !!msg.restore, !!msg.initial);
       } else if (msg.type === "pong") {}
     } else if (event.data instanceof Blob) {
       lastAudioBlob = event.data;
@@ -997,7 +1013,7 @@ function teardownLiveKit() {
     micOpen = false;
     setConfMic(false);
     document.getElementById("pttBtn").classList.remove("active");
-    document.getElementById("pttLabel").textContent = "TOCCA PER PARLARE";
+    document.getElementById("pttLabel").textContent = pttIdleLabel();
     addLog("Mic CHIUSO (connessione voce persa)", "warn");
   }
 }
@@ -1056,6 +1072,13 @@ async function connectLiveKit() {
     });
     room.on(RoomEvent.TrackUnsubscribed, (track) => {
       track.detach().forEach(el => { el.remove(); lkAudioEls = lkAudioEls.filter(x => x !== el); });
+    });
+    // La regia apre il canale di questa camera: breve vibrazione (anche col telefono
+    // in tasca) e la chiamata CALL in corso si considera accolta
+    room.on(RoomEvent.TrackUnmuted, (pub, participant) => {
+      if (stale() || participant?.identity !== 'director' || pub?.kind !== 'audio') return;
+      if (navigator.vibrate) navigator.vibrate(150);
+      if (callPending) clearCall(true);
     });
     room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
       if (!stale()) diagLog(`voce: riproduzione audio ${room.canPlaybackAudio ? 'permessa' : 'BLOCCATA dal sistema'}`, room.canPlaybackAudio ? 'ok' : 'err', true);
@@ -1119,6 +1142,11 @@ function lkLost(gen, why) {
 let micOpen = false;
 
 function micOn() {
+  if (regiaMuted) {
+    addLog("Microfono chiuso dalla regia: non puoi aprirlo", "err");
+    if (navigator.vibrate) navigator.vibrate(200);
+    return;
+  }
   if (!localTrack) return;
   micOpen = true;
   localTrack.unmute();
@@ -1134,8 +1162,66 @@ function micOff() {
   localTrack.mute();
   setConfMic(false);
   document.getElementById("pttBtn").classList.remove("active");
-  document.getElementById("pttLabel").textContent = "TOCCA PER PARLARE";
+  document.getElementById("pttLabel").textContent = pttIdleLabel();
   addLog("Mic CHIUSO", "");
+}
+
+// ---------------------------------------------------------------------------
+// MICROFONO CHIUSO DALLA REGIA (0.16.0)
+// Due stati separati: quello dell'operatore (micOpen) e quello della regia.
+// Finché la regia lo tiene chiuso l'operatore non può aprirlo. Al rilascio,
+// secondo l'impostazione dell'intercom-board, resta chiuso oppure torna com'era.
+// ---------------------------------------------------------------------------
+let regiaMuted = false, ownOpenBeforeRegia = false;
+function pttIdleLabel() { return regiaMuted ? "MIC CHIUSO DALLA REGIA" : "TOCCA PER PARLARE"; }
+function applyRegiaMute(muted, restore, initial) {
+  const btn = document.getElementById("pttBtn");
+  if (muted) {
+    if (regiaMuted) return;
+    ownOpenBeforeRegia = micOpen;
+    regiaMuted = true;
+    if (micOpen) micOff();
+    btn.classList.add("regia-muted");
+    document.getElementById("pttLabel").textContent = pttIdleLabel();
+    addLog("🎙 La regia ha chiuso il tuo microfono", "err");
+    if (navigator.vibrate) navigator.vibrate([100, 60, 100]);
+  } else {
+    if (!regiaMuted) return;
+    regiaMuted = false;
+    btn.classList.remove("regia-muted");
+    document.getElementById("pttLabel").textContent = micOpen ? "● TX" : pttIdleLabel();
+    if (restore && ownOpenBeforeRegia) {
+      micOn();
+      addLog("🎙 La regia ha rilasciato il microfono: riaperto come prima", "ok");
+    } else {
+      addLog(initial ? "🎙 Microfono non più chiuso dalla regia" : "🎙 La regia ha rilasciato il microfono: toccalo per parlare", "ok");
+    }
+    ownOpenBeforeRegia = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// CHIAMA REGIA (0.16.0): la camera lampeggia in regia, senza parlare.
+// Si spegne quando la regia apre il canale (il telefono vibra) o dopo 30 s.
+// ---------------------------------------------------------------------------
+let callTimer = null, callPending = false;
+function sendCall() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) { addLog("Chiamata non inviata: istruzioni scollegate", "err"); return; }
+  try { ws.send(JSON.stringify({ type: "call" })); } catch (e) { addLog("Chiamata non inviata", "err"); return; }
+  callPending = true;
+  document.getElementById("callBtn").classList.add("sent");
+  document.getElementById("callTxt").textContent = "CHIAMATA INVIATA";
+  addLog("📣 Chiamata alla regia inviata", "warn");
+  clearTimeout(callTimer);
+  callTimer = setTimeout(() => clearCall(false), 30000);
+}
+function clearCall(answered) {
+  clearTimeout(callTimer);
+  if (!callPending) return;
+  callPending = false;
+  document.getElementById("callBtn").classList.remove("sent");
+  document.getElementById("callTxt").textContent = "CHIAMA REGIA";
+  addLog(answered ? "La regia ha aperto il tuo canale" : "Chiamata senza risposta (30 s)", answered ? "ok" : "warn");
 }
 
 function micToggle() {
