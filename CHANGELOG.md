@@ -1,3 +1,28 @@
+## [0.16.0] - 2026-12-15 — Controlli di regia: CHIUDI TUTTI, chiamata, microfono chiuso dalla regia, SETTINGS
+
+Branch `feature/intercom-controls` (punti 10.2c e 10.3 "Tasto CALL" / "Sblocca tutti" di `claude/features-evaluation.md`), unito in `main` il 15/12/2026. Provati sul campo CHIUDI TUTTI, chiamata, microfono chiuso dalla regia e SETTINGS. La vibrazione nell'app Android resta da provare: richiede di ricompilare l'app, rimandato alla Fase 4 (app nativa); fino ad allora l'app si comporta come prima.
+
+### Aggiunto
+- **CHIUDI TUTTI** (intercom-board, modalità LATCH): sotto TUTTI, chiude con un tocco i canali aperti, senza aprire gli altri. Prima, per chiudere CAM1 e CAM3 aperte singolarmente, si premeva TUTTI due volte e per un attimo si parlava a tutte le camere. Si evidenzia in arancione quando c'è almeno un canale aperto; in PTT non compare
+- **CHIAMA REGIA** (app operatore): nuovo pulsante accanto a RIASCOLTA. L'operatore chiama la regia senza parlare:
+  - intercom-board: la camera lampeggia in giallo con 📣 CHIAMA, riga nel log e bip breve (attivabile nelle SETTINGS); la dashboard scrive la chiamata nel log
+  - la chiamata si chiude quando la regia apre il canale di quella camera, oppure da sola dopo 30 s
+  - sull'app il pulsante mostra CHIAMATA INVIATA fino alla risposta o ai 30 s; se le istruzioni sono scollegate avvisa che la chiamata non è partita
+- **Vibrazione quando la regia apre il canale** (app operatore): breve vibrazione ogni volta che la regia apre il canale della camera, così l'operatore se ne accorge anche col telefono in tasca. Chiude anche una chiamata in corso
+- **Vibrazione nell'app Android**: il telefono non vibrava mai dentro l'app, nemmeno quando la camera va in onda (tally rosso): al manifest dell'app (`tv-intercom-android`) mancava il permesso `VIBRATE`, quindi il WebView ignorava `navigator.vibrate`. Ora l'app ha il permesso e un comando nativo `Android.vibrate("on,off,…")`; la pagina operatore usa un'unica funzione `buzz()`, che sceglie il comando nativo dentro l'app e `navigator.vibrate` nel browser. Serve ricompilare e reinstallare l'app: le modifiche native stanno solo nella cartella locale `tv-intercom-android` (non è un repository git), da riprendere nella Fase 4
+- **Microfono chiuso dalla regia** (10.2c): nuovo pulsante 🎙 nella riga di ogni camera dell'intercom-board. È diverso da 🔊, che abbassa solo l'ascolto in regia: questo chiude davvero il microfono sul telefono, utile soprattutto in conference, dove un microfono aperto lo sentono tutte le camere
+  - sul telefono il pulsante diventa rosso con MIC CHIUSO DALLA REGIA e non si può aprire, nemmeno col tasto PTT dell'app Android; vibra quando la regia lo chiude
+  - due stati separati: quello dell'operatore e quello della regia. Al rilascio, secondo le SETTINGS dell'intercom-board: **resta chiuso** (predefinito, l'operatore lo riapre se serve) oppure **torna com'era** (si riapre solo se l'operatore l'aveva lasciato aperto)
+  - nella matrice la camera mostra MIC CHIUSO e il pulsante 🚫 rosso. Lo stato sta sul server, vale per tutti i pannelli regia aperti e viene rimandato al telefono a ogni connessione (dopo un riavvio del server il telefono si sblocca)
+- **SETTINGS dell'intercom-board** (⚙ nell'intestazione), salvate nel browser e valide solo per quel pannello:
+  - **microfono della regia**, cambiabile a caldo senza ricaricare (prima si sceglieva solo all'ingresso e non veniva ricordato)
+  - **uscita audio (cuffia)** per voci delle camere, conference e bip, dove il browser lo permette (Chrome, Edge)
+  - comportamento del microfono dell'operatore quando la regia lo rilascia
+  - bip delle chiamate sì/no, con pulsante di prova
+
+### Server
+- Nuovi messaggi: `call` da `/ws/camera` (inoltrato alla regia come `camera_call`), `regia_mute` da `/ws/director` (inoltrato all'operatore e notificato a tutte le regie come `regia_mute_state`), `regia_mutes` nel messaggio `init` della regia, stato `regia_mute` mandato all'operatore a ogni connessione
+
 ## [0.15.0] - 2026-12-15 — Recupero della connessione
 
 Branch `feature/hardening` (punti 10.2a e 10.2b di `claude/features-evaluation.md`), unito in `main` il 15/12/2026. Provato sul campo: modalità aereo, connessione bloccata, riavvio del server e di LiveKit, Wi-Fi della regia spento, stessa camera su due telefoni, schermo bloccato (Honor 400 per 40 min con cuffia Bluetooth, Huawei P20 Pro).

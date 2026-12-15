@@ -158,6 +158,9 @@ class AppState:
         self.tally_last_msg: float = 0.0             # ts ultimo messaggio dal driver
         # Etichette camere — solo visualizzazione, l'identificativo resta il numero
         self.camera_labels: dict[int, str] = {}      # cam_id -> nome (es. "STEADICAM")
+        # Microfono chiuso dalla regia (0.16.0): in memoria, rimandato all'operatore
+        # a ogni connessione. Separato dal mute dell'operatore, che resta sul telefono.
+        self.regia_mute: dict[int, bool] = {}        # cam_id -> True se chiuso dalla regia
 
 CAMERA_PING_TIMEOUT = 15  # secondi senza ping → camera considerata morta
 NUM_CAMERAS = 5           # numero camere TV Intercom
@@ -215,6 +218,31 @@ async def startup():
 # ---------------------------------------------------------------------------
 # Helper: notifica la regia
 # ---------------------------------------------------------------------------
+def _regia_mutes_payload() -> dict:
+    return {str(c): True for c, m in state.regia_mute.items() if m}
+
+
+async def _set_regia_mute(camera_id: int, muted: bool, restore: bool = False):
+    """Microfono dell'operatore chiuso (o riaperto) dalla regia.
+
+    restore=True: al rilascio il microfono torna com'era per l'operatore;
+    False: resta chiuso e l'operatore lo riapre se serve (impostazione dell'intercom-board).
+    """
+    if muted:
+        state.regia_mute[camera_id] = True
+    else:
+        state.regia_mute.pop(camera_id, None)
+    log.info(f"🎙 CAM{camera_id} microfono {'CHIUSO' if muted else 'rilasciato'} dalla regia"
+             + ("" if muted else (" (torna com'era)" if restore else " (resta chiuso)")))
+    ws = state.operator_connections.get(camera_id)
+    if ws:
+        try:
+            await ws.send_text(json.dumps({"type": "regia_mute", "muted": muted, "restore": restore}))
+        except Exception as e:
+            log.warning(f"  CAM{camera_id} mute regia non inviato: {e}")
+    await notify_directors({"type": "regia_mute_state", "mutes": _regia_mutes_payload()})
+
+
 async def notify_directors(event: dict):
     msg = json.dumps(event)
     dead = []
@@ -1470,6 +1498,11 @@ async def ws_camera(websocket: WebSocket, camera_id: int):
     # Stato tally corrente e nome della camera (subito, non aspetta un cambio)
     await _push_tally_operator(camera_id)
     await _push_camera_label_operator(camera_id)
+    # Microfono chiuso dalla regia: stato mandato sempre, anche se aperto, così un
+    # telefono rimasto "chiuso" si sblocca se nel frattempo il server è ripartito
+    await websocket.send_text(json.dumps({"type": "regia_mute",
+                                          "muted": bool(state.regia_mute.get(camera_id)),
+                                          "restore": False, "initial": True}))
 
     # Se c'è una conference attiva che include questa camera, invitala
     if conference_state["active"] and camera_id in conference_state["cameras"]:
@@ -1504,6 +1537,11 @@ async def ws_camera(websocket: WebSocket, camera_id: int):
                     log.warning(f"📡 CAM{camera_id} ping dopo {gap:.0f}s di silenzio")
                 state.camera_last_ping[camera_id] = now
                 await websocket.send_text(json.dumps({"type": "pong"}))
+
+            elif msg.get("type") == "call":
+                # Tasto CALL: l'operatore chiede l'attenzione della regia senza parlare
+                log.info(f"📣 CAM{camera_id} chiama la regia")
+                await notify_directors({"type": "camera_call", "camera": camera_id})
 
             elif msg.get("type") == "replay":
                 audio = state.last_audio.get(camera_id)
@@ -1583,6 +1621,7 @@ async def ws_director(websocket: WebSocket):
         "type": "init",
         "cameras_online": list(state.operator_connections.keys()),
         "camera_labels": _camera_labels_payload(),
+        "regia_mutes": _regia_mutes_payload(),
         "cues_fired": state.cues_fired_count,
         "script_loaded": state.script_loaded,
         "title": state.metadata.get("title", ""),
@@ -1605,6 +1644,9 @@ async def ws_director(websocket: WebSocket):
                 if msg.get("type") == "ping":
                     # Controllo della linea da dashboard e intercom-board (0.15.0)
                     await websocket.send_text(json.dumps({"type": "pong"}))
+                elif msg.get("type") == "regia_mute":
+                    await _set_regia_mute(int(msg["camera"]), bool(msg.get("muted")),
+                                          bool(msg.get("restore", False)))
                 elif msg.get("type") == "fire_cue":
                     log.debug(f"  Regia WS → fire_cue: {msg.get('cue_id')}")
                     await api_fire_cue(FireCueRequest(cue_id=msg["cue_id"]))

@@ -166,6 +166,30 @@ body {
 .mute-btn.muted { border-color: var(--red); color: var(--red); background: rgba(255,59,48,0.1); }
 .mute-btn:hover { border-color: var(--muted); }
 
+/* 0.16.0 — chiamata CALL dell'operatore, microfono chiuso dalla regia, CHIUDI TUTTI */
+.cam-btn.calling { border-color: var(--yellow) !important; animation: call-flash 0.7s infinite; }
+.cam-btn.calling .cam-state, .cam-btn.calling .cam-num { color: var(--yellow) !important; }
+.mute-btn.rmuted { border-color: var(--red); color: var(--red); background: rgba(255,59,48,0.18); }
+.close-all-btn {
+  display: none; height: 34px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+  font-family: var(--mono); font-size: 10px; letter-spacing: 2px;
+}
+.close-all-btn.visible { display: block; }
+.close-all-btn.armed { border-color: var(--orange); color: var(--orange); }
+
+/* Pannello SETTINGS dell'intercom-board */
+.settings-overlay { position: fixed; inset: 0; z-index: 900; background: rgba(0,0,0,0.78);
+  display: none; align-items: flex-start; justify-content: center; overflow-y: auto; padding: 30px 16px; }
+.settings-overlay.open { display: flex; }
+.settings-card { width: 100%; max-width: 400px; background: var(--bg); border: 1px solid var(--border);
+  border-radius: 10px; padding: 18px 18px 14px; }
+.settings-title { font-size: 11px; letter-spacing: 3px; color: var(--accent); margin-bottom: 14px; }
+.settings-sec { margin-bottom: 16px; }
+.settings-sec label { display: flex; gap: 8px; align-items: flex-start; font-size: 11px; color: var(--text);
+  margin-top: 8px; cursor: pointer; line-height: 1.4; }
+.set-note { font-size: 9px; color: var(--muted); letter-spacing: 1px; margin-top: 6px; line-height: 1.5; }
+
 /* TUTTI button */
 .all-btn {
   height: 64px; border-radius: 8px;
@@ -237,6 +261,7 @@ body {
 
 @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.5} }
 @keyframes blink  { 0%,100%{opacity:1} 50%{opacity:0.2} }
+@keyframes call-flash { 0%,100%{ background: rgba(255,214,10,0.28); } 50%{ background: var(--surface); } }
 @keyframes speaking-pulse { 0%,100%{box-shadow:0 0 16px rgba(255,149,0,0.3)} 50%{box-shadow:0 0 30px rgba(255,149,0,0.6)} }
 .vu-meter { width:100%; height:6px; background:var(--border); border-radius:3px; overflow:hidden; margin-top:8px; }
 .vu-bar { height:100%; width:0%; background:var(--green); border-radius:3px; transition:width 0.05s; }
@@ -413,6 +438,34 @@ body {
     <div class="dot" id="lkDot"></div>
     <span id="lkStatus">DISCONNESSO</span>
     <button class="relink-btn" id="relinkBtn" onclick="relinkAll()" title="Ricollega subito tutte le room scollegate">↻ RICOLLEGA TUTTO</button>
+    <button class="mode-btn" onclick="openSettings()" title="Impostazioni di questo pannello regia">⚙ SETTINGS</button>
+  </div>
+</div>
+
+<!-- Pannello SETTINGS (0.16.0): valgono solo per questo intercom-board, salvate nel browser -->
+<div class="settings-overlay" id="settingsPanel" onclick="if (event.target === this) closeSettings()">
+  <div class="settings-card">
+    <div class="settings-title">⚙ SETTINGS — INTERCOM REGIA</div>
+    <div class="settings-sec">
+      <div class="ov-card-title">🎤 Microfono della regia</div>
+      <select id="setMic" class="ov-mic-select" onchange="setMicDevice(this.value)"></select>
+    </div>
+    <div class="settings-sec">
+      <div class="ov-card-title">🎧 Uscita audio (cuffia)</div>
+      <select id="setOut" class="ov-mic-select" onchange="setOutDevice(this.value)"></select>
+      <div class="set-note" id="setOutNote"></div>
+    </div>
+    <div class="settings-sec">
+      <div class="ov-card-title">🎙 Microfono operatore rilasciato dalla regia</div>
+      <label><input type="radio" name="relMode" id="relClosed" onchange="setReleaseRestore(false)"> Resta chiuso: l'operatore lo riapre se serve</label>
+      <label><input type="radio" name="relMode" id="relRestore" onchange="setReleaseRestore(true)"> Torna com'era: si riapre se l'operatore l'aveva lasciato aperto</label>
+    </div>
+    <div class="settings-sec">
+      <div class="ov-card-title">📣 Chiamate degli operatori</div>
+      <label><input type="checkbox" id="setCallBeep" onchange="setCallBeep(this.checked)"> Bip breve quando un operatore preme CHIAMA REGIA</label>
+      <button class="ov-test-btn" onclick="playCallBeep()">▶ PROVA IL BIP</button>
+    </div>
+    <button class="ov-test-btn" onclick="closeSettings()">CHIUDI</button>
   </div>
 </div>
 
@@ -450,6 +503,7 @@ body {
       ontouchstart="(e)=>{e.preventDefault();onAllDown()}" ontouchend="onAllUp()">
       📢 TUTTI
     </button>
+    <button class="close-all-btn" id="btnCloseAll" onclick="closeAllChannels()" title="Chiude con un tocco tutti i canali aperti, senza aprire gli altri">✕ CHIUDI TUTTI</button>
 
     <!-- CAM 1-5 -->
     <div id="camMatrix"></div>
@@ -608,7 +662,8 @@ function buildMatrix() {
       </button>
       <input type="range" class="vol-slider" id="vol${i}" min="0" max="100" value="100"
         oninput="setCamVolume(${i}, this.value)" title="Volume CAM ${i}"/>
-      <button class="mute-btn" id="muteBtn${i}" onclick="toggleMute(${i})" title="Muto CAM ${i}">🔊</button>
+      <button class="mute-btn" id="muteBtn${i}" onclick="toggleMute(${i})" title="Smetti di ascoltare CAM ${i} (solo in regia)">🔊</button>
+      <button class="mute-btn" id="rmuteBtn${i}" onclick="toggleRegiaMute(${i})" title="Chiudi il microfono dell'operatore di CAM ${i}">🎙</button>
     `;
     container.appendChild(row);
   }
@@ -720,6 +775,7 @@ async function connectRoom(key) {
   const room = new Room({
     audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true },
     publishDefaults: { audioPreset: LivekitClient.AudioPresets.speech },
+    ...roomAudioOptions(),
   });
   rooms[key] = room;
   const camId = key.startsWith('cam') ? parseInt(key.slice(3)) : null;
@@ -967,6 +1023,12 @@ function renderCamState(camId) {
     if (!appDownLogged[camId]) { appDownLogged[camId] = true; log(`${camLabel(camId)}: APP FERMA — non risponde al server, non sente regia né istruzioni`, 'err'); }
     return;
   }
+  if (camId in callPending) {
+    stateEl.textContent = '📣 CHIAMA';
+    stateEl.style.color = '';
+    btn.title = `${camLabel(camId)} — l'operatore chiama la regia: apri il canale per rispondere`;
+    return;
+  }
   if (activeChannels.has(`cam${camId}`)) {
     stateEl.textContent = 'TX ATTIVO';
     stateEl.style.color = '';
@@ -974,6 +1036,10 @@ function renderCamState(camId) {
     btn.style.borderColor = '';
     stateEl.textContent = 'OFFLINE';
     stateEl.style.color = 'var(--muted)';
+  } else if (regiaMutes[camId]) {
+    btn.style.borderColor = 'var(--green)';
+    stateEl.textContent = 'MIC CHIUSO';
+    stateEl.style.color = 'var(--red)';
   } else {
     btn.style.borderColor = 'var(--green)';
     stateEl.textContent = camSpeaking[camId] ? 'PARLA' : 'STANDBY';
@@ -1002,6 +1068,7 @@ async function activateChannel(camKey) {
   await track.unmute();
   activeChannels.add(camKey);
   const camId = parseInt(camKey.replace('cam', ''));
+  endCall(camId, 'risposta');
   const btn = document.getElementById(`camBtn${camId}`);
   if (btn) { btn.classList.add('listening'); btn.classList.remove('speaking-remote'); }
   renderCamState(camId);
@@ -1039,7 +1106,176 @@ function updateMicState() {
     el.className = 'mic-state';
     overlay.className = 'pttOverlay';
   }
+  updateCloseAll();
 }
+
+// ---------------------------------------------------------------------------
+// CHIUDI TUTTI (0.16.0) — in LATCH chiude con un tocco i canali aperti,
+// senza aprire gli altri (con TUTTI servivano due tocchi e per un attimo si
+// parlava a tutte le camere)
+// ---------------------------------------------------------------------------
+function updateCloseAll() {
+  const b = document.getElementById('btnCloseAll');
+  if (!b) return;
+  b.classList.toggle('visible', mode === 'latch');
+  b.classList.toggle('armed', activeChannels.size > 0);
+}
+function closeAllChannels() {
+  const n = activeChannels.size;
+  [...activeChannels].forEach(k => deactivateChannel(k));
+  allActive = false;
+  document.getElementById('btnAll').classList.remove('active');
+  log(n ? `CHIUDI TUTTI: ${n} canal${n === 1 ? 'e chiuso' : 'i chiusi'}` : 'CHIUDI TUTTI: nessun canale aperto', 'info');
+}
+
+// ---------------------------------------------------------------------------
+// CHIAMATE DEGLI OPERATORI (0.16.0) — tasto CHIAMA REGIA sul telefono.
+// La camera lampeggia finché la regia apre il suo canale, o per 30 s.
+// ---------------------------------------------------------------------------
+let callPending = {};   // camId -> timer
+function onCameraCall(camId) {
+  if (!camId || !document.getElementById(`camBtn${camId}`)) return;
+  clearTimeout(callPending[camId]);
+  callPending[camId] = setTimeout(() => endCall(camId, 'nessuna risposta in 30 s'), 30000);
+  document.getElementById(`camBtn${camId}`).classList.add('calling');
+  renderCamState(camId);
+  log(`📣 ${camLabel(camId)} chiama la regia`, 'warn');
+  if (boardSettings.callBeep) playCallBeep();
+}
+function endCall(camId, why) {
+  if (!(camId in callPending)) return;
+  clearTimeout(callPending[camId]);
+  delete callPending[camId];
+  document.getElementById(`camBtn${camId}`)?.classList.remove('calling');
+  renderCamState(camId);
+  if (why) log(`📣 ${camLabel(camId)}: chiamata chiusa (${why})`, why === 'risposta' ? 'ok' : 'warn');
+}
+function playCallBeep() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (boardSettings.outId && ctx.setSinkId) ctx.setSinkId(boardSettings.outId).catch(() => {});
+    [[880, 0], [1320, 0.16]].forEach(([f, t]) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, ctx.currentTime + t);
+      g.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + t + 0.13);
+      o.connect(g); g.connect(ctx.destination);
+      o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.14);
+    });
+    setTimeout(() => ctx.close().catch(() => {}), 600);
+  } catch (e) {}
+}
+
+// ---------------------------------------------------------------------------
+// MICROFONO CHIUSO DALLA REGIA (0.16.0) — pulsante 🎙 nella riga della camera.
+// Diverso da 🔊, che abbassa solo l'ascolto in regia: questo chiude davvero il
+// microfono sul telefono (utile soprattutto in conference). Lo stato sta sul
+// server e vale per tutti i pannelli regia aperti.
+// ---------------------------------------------------------------------------
+let regiaMutes = {};    // camId -> true se chiuso dalla regia
+function toggleRegiaMute(camId) {
+  if (!tallyWs || tallyWs.readyState !== WebSocket.OPEN) {
+    log("Non collegato al server: impossibile cambiare il microfono dell'operatore", 'err');
+    return;
+  }
+  tallyWs.send(JSON.stringify({ type: 'regia_mute', camera: camId, muted: !regiaMutes[camId],
+                                restore: !!boardSettings.releaseRestore }));
+}
+function setRegiaMutes(map, fromInit) {
+  const next = {};
+  Object.keys(map || {}).forEach(k => { if (map[k]) next[parseInt(k)] = true; });
+  for (let i = 1; i <= NUM_CAMS; i++) {
+    if (!fromInit && !!next[i] !== !!regiaMutes[i]) {
+      log(next[i] ? `🎙 ${camLabel(i)}: microfono CHIUSO dalla regia`
+                  : `🎙 ${camLabel(i)}: microfono rilasciato dalla regia`,
+          next[i] ? 'warn' : 'ok');
+    }
+  }
+  regiaMutes = next;
+  for (let i = 1; i <= NUM_CAMS; i++) {
+    const b = document.getElementById(`rmuteBtn${i}`);
+    if (b) {
+      b.classList.toggle('rmuted', !!regiaMutes[i]);
+      b.textContent = regiaMutes[i] ? '🚫' : '🎙';
+      b.title = regiaMutes[i] ? `Microfono di CAM ${i} chiuso dalla regia: tocca per rilasciarlo`
+                              : `Chiudi il microfono dell'operatore di CAM ${i}`;
+    }
+    renderCamState(i);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// SETTINGS (0.16.0) — solo per questo intercom-board, salvate nel browser
+// ---------------------------------------------------------------------------
+const SETTINGS_KEY = 'tvi_board_settings';
+var boardSettings = { micId: '', outId: '', releaseRestore: false, callBeep: true };
+try { Object.assign(boardSettings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}')); } catch (e) {}
+function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(boardSettings)); } catch (e) {} }
+const canPickOutput = typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype;
+
+async function openSettings() {
+  document.getElementById('settingsPanel').classList.add('open');
+  document.getElementById(boardSettings.releaseRestore ? 'relRestore' : 'relClosed').checked = true;
+  document.getElementById('setCallBeep').checked = !!boardSettings.callBeep;
+  let devices = [];
+  try { devices = await navigator.mediaDevices.enumerateDevices(); } catch (e) {}
+  const fill = (id, kind, current, def) => {
+    const sel = document.getElementById(id);
+    sel.innerHTML = '';
+    if (def) { const o = document.createElement('option'); o.value = ''; o.textContent = def; sel.appendChild(o); }
+    devices.filter(d => d.kind === kind && d.deviceId !== 'default').forEach((d, i) => {
+      const o = document.createElement('option');
+      o.value = d.deviceId; o.textContent = d.label || `${kind === 'audioinput' ? 'Microfono' : 'Uscita'} ${i + 1}`;
+      sel.appendChild(o);
+    });
+    sel.value = current || '';
+    if (sel.value !== (current || '')) sel.value = sel.options[0]?.value || '';
+  };
+  fill('setMic', 'audioinput', selectedMicId, 'Predefinito di sistema');
+  fill('setOut', 'audiooutput', boardSettings.outId, 'Predefinita di sistema');
+  document.getElementById('setOut').disabled = !canPickOutput;
+  document.getElementById('setOutNote').textContent = canPickOutput
+    ? 'Vale per le voci delle camere, la conference e il bip delle chiamate.'
+    : "Questo browser non permette di scegliere l'uscita: si usa quella di sistema (in Chrome ed Edge si può).";
+}
+function closeSettings() { document.getElementById('settingsPanel').classList.remove('open'); }
+
+async function setMicDevice(id) {
+  selectedMicId = id;
+  boardSettings.micId = id; saveSettings();
+  const ov = document.getElementById('ovMicSelect'); if (ov && id) ov.value = id;
+  // Cambia microfono a caldo in tutte le room, lasciando aperti solo i canali in TX
+  for (const [key, track] of Object.entries(localTracks)) {
+    try {
+      await track.restartTrack(micConstraints());
+      if (track.mediaStreamTrack) track.mediaStreamTrack.enabled = activeChannels.has(key);
+    } catch (e) { log(`Cambio microfono in ${key}: ${e.message}`, 'err'); }
+  }
+  stopMicMeter();
+  if (Object.keys(localTracks).length) startMicMeter();
+  log(`Microfono regia: ${document.getElementById('setMic')?.selectedOptions[0]?.textContent || 'predefinito'}`, 'ok');
+}
+
+async function setOutDevice(id) {
+  boardSettings.outId = id; saveSettings();
+  const target = id || 'default';
+  for (const room of [...Object.values(rooms), confRoomObj].filter(Boolean)) {
+    try { await room.switchActiveDevice('audiooutput', target); } catch (e) { log(`Uscita audio: ${e.message}`, 'err'); }
+  }
+  if (ovTestAudioEl?.setSinkId) ovTestAudioEl.setSinkId(target).catch(() => {});
+  log(`Uscita audio regia: ${document.getElementById('setOut')?.selectedOptions[0]?.textContent || 'predefinita'}`, 'ok');
+}
+function setReleaseRestore(v) {
+  boardSettings.releaseRestore = v; saveSettings();
+  log(`Microfono operatore rilasciato dalla regia: ${v ? "torna com'era" : 'resta chiuso'}`, 'info');
+}
+function setCallBeep(v) { boardSettings.callBeep = v; saveSettings(); }
+// Opzioni comuni alle room: uscita audio scelta
+function roomAudioOptions() {
+  return (canPickOutput && boardSettings.outId) ? { audioOutput: { deviceId: boardSettings.outId } } : {};
+}
+
 
 // ---------------------------------------------------------------------------
 // Handlers tasti camera
@@ -1153,6 +1389,7 @@ function setMode(m) {
   document.getElementById('btnAll').classList.remove('active');
   document.getElementById('btnPTT').classList.toggle('active', m === 'ptt');
   document.getElementById('btnLatch').classList.toggle('active', m === 'latch');
+  updateCloseAll();
   log(`Modalità: ${m.toUpperCase()}`, 'info');
 }
 
@@ -1204,6 +1441,12 @@ async function testMic() {
 let vuAnalyzer = null;
 let vuInterval = null;
 
+let vuStream = null, vuCtx = null;
+function stopMicMeter() {
+  if (vuInterval) { clearInterval(vuInterval); vuInterval = null; }
+  if (vuStream) { vuStream.getTracks().forEach(t => t.stop()); vuStream = null; }
+  if (vuCtx) { vuCtx.close().catch(() => {}); vuCtx = null; }
+}
 function startMicMeter() {
   if (vuInterval) return; // già attivo
   // Usa getUserMedia con il mic selezionato — indipendente dal mute LiveKit
@@ -1213,6 +1456,7 @@ function startMicMeter() {
   navigator.mediaDevices.getUserMedia(constraints)
     .then(stream => {
       const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      vuStream = stream; vuCtx = ctx;
       const src = ctx.createMediaStreamSource(stream);
       vuAnalyzer = ctx.createAnalyser();
       vuAnalyzer.fftSize = 256;
@@ -1296,7 +1540,7 @@ async function connectConfRoom() {
   const stale = () => !confConn || confConn.gen !== gen;
   const { Room, RoomEvent, DisconnectReason } = LivekitClient;
   if (confRoomObj) { confRoomObj.removeAllListeners(); confRoomObj.disconnect().catch(() => {}); }
-  const room = new Room();
+  const room = new Room(roomAudioOptions());
   confRoomObj = room;
   const els = [];
   room.on(RoomEvent.TrackSubscribed, (track) => {
@@ -1392,7 +1636,12 @@ async function ovEnumerateDevices() {
       opt.textContent = dev.label || `Microfono ${idx + 1}`;
       select.appendChild(opt);
     });
-    // Seleziona il primo (default)
+    // Microfono salvato nelle SETTINGS, se c'è ancora; altrimenti il primo (default)
+    if (boardSettings.micId && audioInputs.some(d => d.deviceId === boardSettings.micId)) {
+      selectedMicId = boardSettings.micId;
+    } else if (selectedMicId && !audioInputs.some(d => d.deviceId === selectedMicId)) {
+      selectedMicId = '';
+    }
     if (audioInputs.length > 0 && !selectedMicId) {
       selectedMicId = audioInputs[0].deviceId;
     }
@@ -1406,6 +1655,7 @@ async function ovEnumerateDevices() {
 // Cambio microfono dal dropdown — riavvia VU meter con il nuovo device
 async function ovChangeMic(deviceId) {
   selectedMicId = deviceId;
+  boardSettings.micId = deviceId; saveSettings();
   // Riavvia VU meter overlay con il nuovo mic
   ovStopVu();
   await ovStartVu();
@@ -1673,7 +1923,10 @@ function connectTallyWS() {
         if (m.camera_labels) setCamLabels(m.camera_labels);
         instrKnown = true;
         setInstrOnline(m.cameras_online);
+        setRegiaMutes(m.regia_mutes, true);
       }
+      else if (m.type === 'regia_mute_state') setRegiaMutes(m.mutes);
+      else if (m.type === 'camera_call') onCameraCall(parseInt(m.camera));
       else if (m.type === 'camera_labels') setCamLabels(m.labels);
       else if (m.type === 'camera_connected' || m.type === 'camera_disconnected') {
         if (m.type === 'camera_connected' && appDownLogged[m.camera]) log(`${camLabel(m.camera)}: app di nuovo attiva`, 'ok');
