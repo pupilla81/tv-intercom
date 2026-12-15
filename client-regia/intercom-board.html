@@ -356,6 +356,8 @@ body {
   color:var(--muted); text-align:center;
 }
 .tally-stream.onair { background:#D51F1F; border-color:#ff5c5c; color:#fff; }
+/* Collegamento al server perso: tally non aggiornato (0.15.0) */
+.tally-strip.stale-view .tally-tile, .tally-strip.stale-view .tally-stream { opacity:.35; filter:grayscale(1); }
 .tally-stream .ts-val { font-weight:bold; font-size:11px; margin-top:2px; }
 </style>
 </head>
@@ -703,7 +705,7 @@ async function connectRoom(key) {
 
   teardownRoom(key);
   if (roomRetry[key]) clearTimeout(roomRetry[key].timer);
-  setRoomLink(key, roomRetry[key] ? 'retry' : 'connecting');
+  setRoomLink(key, roomRetry[key] ? (roomLink[key] === 'failed' ? 'failed' : 'retry') : 'connecting');
 
   let token;
   try {
@@ -826,6 +828,13 @@ function scheduleRetry(key, gen, why) {
   if (roomGen[key] !== gen) return;
   const r = roomRetry[key] || (roomRetry[key] = { attempt: 0, since: Date.now(), timer: null });
   clearTimeout(r.timer);
+  // Rosso esattamente a 60 s dall'inizio dei tentativi, senza aspettare il prossimo
+  if (!r.failTimer) r.failTimer = setTimeout(() => {
+    if (roomRetry[key] === r && roomLink[key] !== 'ok' && roomLink[key] !== 'elsewhere') {
+      log(`Room ${key}: ancora scollegata dopo 60 s`, 'err');
+      setRoomLink(key, 'failed');
+    }
+  }, Math.max(0, FAIL_AFTER_MS - (Date.now() - r.since)));
   const delay = backoffDelay(r.attempt++);
   const failed = Date.now() - r.since >= FAIL_AFTER_MS;
   setRoomLink(key, failed ? 'failed' : 'retry');
@@ -1540,12 +1549,83 @@ function applyTallySnapshot(msg) {
   }
 }
 
+// Stesso controllo della PWA: ping ogni 5 s, risposta entro 8 s, attese crescenti.
+// Finché la linea è giù il tally viene mostrato come NON AGGIORNATO.
+let tallyGen = 0, tallyAttempt = 0, tallyLostAt = 0;
+let tallyPingAt = 0, tallyLastPing = 0, tallyLastCheck = 0, tallyHb = null;
+
+function setTallyStale(stale) {
+  document.querySelector('.tally-strip')?.classList.toggle('stale-view', stale);
+  const src = document.getElementById('tallySrc');
+  if (stale && src) { src.className = 'tally-src stale'; src.textContent = 'non aggiornato'; }
+}
+
+function dropTallyWS() {
+  if (tallyHb) { clearInterval(tallyHb); tallyHb = null; }
+  tallyPingAt = 0;
+  const old = tallyWs; tallyWs = null;
+  if (!old) return;
+  old.onopen = old.onclose = old.onmessage = old.onerror = null;
+  clearTimeout(old._openTimer);
+  try { old.close(); } catch (x) {}
+}
+
+function tallyLost(gen, why) {
+  if (gen !== tallyGen) return;
+  dropTallyWS();
+  if (!tallyLostAt) { tallyLostAt = Date.now(); log(`Monitor tally: ${why} — riconnessione…`, 'warn'); }
+  setTallyStale(true);
+  const d = backoffDelay(tallyAttempt++);
+  clearTimeout(tallyWsRetry);
+  tallyWsRetry = setTimeout(() => { if (gen === tallyGen) connectTallyWS(); }, d);
+}
+
+function tallySendPing() {
+  try { tallyWs.send(JSON.stringify({ type: 'ping' })); } catch (x) { return; }
+  tallyPingAt = tallyLastPing = Date.now();
+}
+function tallyCheck() {
+  if (!tallyWs || tallyWs.readyState !== WebSocket.OPEN) return;
+  const now = Date.now();
+  if (now - tallyLastCheck > 3000) { tallyLastCheck = now; tallySendPing(); return; }  // timer rallentati
+  tallyLastCheck = now;
+  if (tallyPingAt && now - tallyPingAt > 8000) { tallyLost(tallyGen, 'nessuna risposta al ping'); return; }
+  if (!tallyPingAt && now - tallyLastPing >= 5000) tallySendPing();
+}
+function tallyRetryNow() {
+  if (tallyWs) return;
+  clearTimeout(tallyWsRetry); tallyAttempt = 0;
+  connectTallyWS();
+}
+window.addEventListener('online', tallyRetryNow);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (tallyWs && tallyWs.readyState === WebSocket.OPEN) { tallyLastCheck = Date.now(); tallySendPing(); }
+  else tallyRetryNow();
+});
+
 function connectTallyWS() {
+  const gen = ++tallyGen;
+  dropTallyWS();
+  clearTimeout(tallyWsRetry);
   const p = location.protocol === 'https:' ? 'wss' : 'ws';
-  tallyWs = new WebSocket(`${p}://${location.host}/ws/director`);
-  tallyWs.onopen  = () => { if (tallyWsRetry) clearTimeout(tallyWsRetry); log('Monitor tally connesso', 'ok'); };
-  tallyWs.onclose = () => { tallyWsRetry = setTimeout(connectTallyWS, 3000); };
-  tallyWs.onmessage = (e) => {
+  const sock = new WebSocket(`${p}://${location.host}/ws/director`);
+  tallyWs = sock;
+  sock._openTimer = setTimeout(() => { if (gen === tallyGen && sock.readyState !== 1) tallyLost(gen, 'apertura troppo lenta'); }, 10000);
+  sock.onopen = () => {
+    if (gen !== tallyGen) return;
+    clearTimeout(sock._openTimer);
+    log(tallyLostAt ? `Monitor tally riconnesso dopo ${Math.round((Date.now() - tallyLostAt) / 1000)} s` : 'Monitor tally connesso', 'ok');
+    tallyAttempt = 0; tallyLostAt = 0;
+    document.querySelector('.tally-strip')?.classList.remove('stale-view');   // lo snapshot arriva subito dopo
+    tallyPingAt = 0; tallyLastPing = 0; tallyLastCheck = Date.now();
+    tallyHb = setInterval(tallyCheck, 1000);
+  };
+  sock.onclose = () => { if (gen === tallyGen) tallyLost(gen, 'connessione chiusa'); };
+  sock.onerror = () => {};
+  sock.onmessage = (e) => {
+    if (gen !== tallyGen) return;
+    tallyPingAt = 0;
     try {
       const m = JSON.parse(e.data);
       if (m.type === 'tally') applyTallySnapshot(m);

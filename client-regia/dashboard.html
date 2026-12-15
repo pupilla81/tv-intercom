@@ -123,6 +123,9 @@ body::before {
   border-color:var(--green); color:var(--green);
   background:var(--green-dim); box-shadow:0 0 6px rgba(0,232,122,0.15);
 }
+/* Dashboard scollegata dal server: stato camere e tally non aggiornato (0.15.0) */
+body.ctrl-down .ctile, body.ctrl-down .cbpill, body.ctrl-down #p-tally-tiles > div { opacity:.35; filter:grayscale(1); }
+body.ctrl-down .ctile::before { background:var(--muted) !important; box-shadow:none !important; }
 .cbpill .cbdot { width:6px; height:6px; border-radius:50%; background:var(--muted); flex-shrink:0; }
 .cbpill.online .cbdot { background:var(--green); box-shadow:0 0 4px var(--green); }
 .cambar-sep { flex:1; }
@@ -984,6 +987,7 @@ input[type=range].sl::-webkit-slider-thumb {
 /* ══ STATE ══ */
 const S = window.location.origin;
 let ws = null, wsRt = null;
+let ctrlDown = false;   // WebSocket regia giù: camere e tally mostrati come non aggiornati
 let cues = [], status = {};
 let camsOnline = new Set();
 let camLabels = {};   // "2" -> "STEADICAM" (da SETTINGS, solo visualizzazione)
@@ -1017,14 +1021,95 @@ function sw(t) {
   if (t === 'settings') { buildSettingsPage(); ttsCacheInfo(); }
 }
 
-/* ══ WEBSOCKET ══ */
-function connectWS() {
-  const p = location.protocol==='https:'?'wss':'ws';
-  ws = new WebSocket(`${p}://${location.host}/ws/director`);
-  ws.onopen  = () => { led('ws','on','CTRL'); addLog('WebSocket connesso','ok'); if(wsRt) clearTimeout(wsRt); };
-  ws.onclose = () => { led('ws','off','CTRL'); addLog('WS disconnesso — retry...','warn'); wsRt=setTimeout(connectWS,3000); };
-  ws.onmessage = e => { try { onMsg(JSON.parse(e.data)); } catch(x){} };
+/* ══ WEBSOCKET ══
+   Una connessione alla volta. Ping ogni 5 s: se la risposta non arriva entro
+   8 s la linea è bloccata (es. Wi-Fi della regia caduto, che Windows non
+   segnala subito) e se ne apre un'altra, con attese crescenti 1-2-4-8-15 s.
+   Finché è giù, camere e tally sono mostrati come NON AGGIORNATO. */
+const WS_BACKOFF = [1000, 2000, 4000, 8000, 15000];
+let wsGen = 0, wsRetry = null, wsLostAt = 0;
+let wsPingAt = 0, wsLastPing = 0, wsLastCheck = 0, wsHb = null;
+
+function setCtrlDown(down) {
+  ctrlDown = down;
+  document.body.classList.toggle('ctrl-down', down);
+  updateCams();
 }
+
+function dropWS() {
+  if (wsHb) { clearInterval(wsHb); wsHb = null; }
+  wsPingAt = 0;
+  const old = ws; ws = null;
+  if (!old) return;
+  old.onopen = old.onclose = old.onmessage = old.onerror = null;
+  clearTimeout(old._openTimer);
+  try { old.close(); } catch(x) {}
+}
+
+function connectWS() {
+  const gen = ++wsGen;
+  dropWS();
+  if (wsRetry) clearTimeout(wsRetry.timer);
+  const p = location.protocol==='https:'?'wss':'ws';
+  const sock = new WebSocket(`${p}://${location.host}/ws/director`);
+  ws = sock;
+  sock._openTimer = setTimeout(() => { if (gen===wsGen && sock.readyState!==1) wsLost(gen, 'apertura troppo lenta'); }, 10000);
+  sock.onopen = () => {
+    if (gen !== wsGen) return;
+    clearTimeout(sock._openTimer);
+    led('ws','on','CTRL');
+    addLog(wsLostAt ? `WebSocket riconnesso dopo ${Math.round((Date.now()-wsLostAt)/1000)} s` : 'WebSocket connesso', 'ok');
+    wsRetry = null; wsLostAt = 0;
+    setCtrlDown(false);
+    pollStatus();          // lo stato completo arriva anche con "init"
+    wsPingAt = 0; wsLastPing = 0; wsLastCheck = Date.now();
+    wsHb = setInterval(wsCheck, 1000);
+  };
+  sock.onclose = () => { if (gen === wsGen) wsLost(gen, 'connessione chiusa'); };
+  sock.onerror = () => {};
+  sock.onmessage = e => {
+    if (gen !== wsGen) return;
+    wsPingAt = 0;          // qualunque messaggio prova che la linea è viva
+    try { onMsg(JSON.parse(e.data)); } catch(x){}
+  };
+}
+
+function wsLost(gen, why) {
+  if (gen !== wsGen) return;
+  dropWS();
+  if (!wsLostAt) { wsLostAt = Date.now(); addLog(`WS regia: ${why} — stato camere non aggiornato, riconnessione…`, 'warn'); }
+  setCtrlDown(true);
+  const r = wsRetry || (wsRetry = { attempt: 0, timer: null });
+  const base = WS_BACKOFF[Math.min(r.attempt++, WS_BACKOFF.length-1)];
+  const delay = Math.round(base * (0.8 + Math.random()*0.4));
+  // ambra mentre riprova, spento dopo 60 s
+  led('ws', Date.now()-wsLostAt < 60000 ? 'warn' : 'off', 'CTRL');
+  r.timer = setTimeout(() => { if (gen === wsGen) connectWS(); }, delay);
+}
+
+function wsSendPing() {
+  try { ws.send(JSON.stringify({type:'ping'})); } catch(x) { return; }
+  wsPingAt = wsLastPing = Date.now();
+}
+function wsCheck() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  const now = Date.now();
+  if (now - wsLastCheck > 3000) { wsLastCheck = now; wsSendPing(); return; }  // timer rallentati (scheda in secondo piano)
+  wsLastCheck = now;
+  if (wsPingAt && now - wsPingAt > 8000) { wsLost(wsGen, `nessuna risposta al ping da ${Math.round((now-wsPingAt)/1000)} s`); return; }
+  if (!wsPingAt && now - wsLastPing >= 5000) wsSendPing();
+}
+function wsRetryNow() {
+  if (!wsRetry) return;
+  clearTimeout(wsRetry.timer); wsRetry.attempt = 0;
+  connectWS();
+}
+window.addEventListener('online', wsRetryNow);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (ws && ws.readyState === WebSocket.OPEN) { wsLastCheck = Date.now(); wsSendPing(); }
+  else wsRetryNow();
+});
 
 function onMsg(m) {
   switch(m.type) {
@@ -1546,10 +1631,14 @@ function updateCams() {
     // Home grid tile
     const t = document.getElementById(`ct-${i}`);
     const s = document.getElementById(`ct-st-${i}`);
-    if(t) { t.classList.toggle('online', online); if(s) s.textContent = online?'ONLINE':'OFFLINE'; }
+    if(t) { t.classList.toggle('online', online); if(s) s.textContent = ctrlDown ? 'NON AGGIORNATO' : online?'ONLINE':'OFFLINE'; }
     // Cambar pill
     const pill = document.getElementById(`cb-${i}`);
     if(pill) pill.classList.toggle('online', online);
+  }
+  if (ctrlDown) {
+    const tag = document.getElementById('cam-tag');
+    if (tag) { tag.textContent = 'NON AGGIORNATO'; tag.className = 'tag'; }
   }
 }
 

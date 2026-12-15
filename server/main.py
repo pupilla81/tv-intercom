@@ -1595,7 +1595,10 @@ async def ws_director(websocket: WebSocket):
             data = await websocket.receive_text()
             msg = json.loads(data)
             try:
-                if msg.get("type") == "fire_cue":
+                if msg.get("type") == "ping":
+                    # Controllo della linea da dashboard e intercom-board (0.15.0)
+                    await websocket.send_text(json.dumps({"type": "pong"}))
+                elif msg.get("type") == "fire_cue":
                     log.debug(f"  Regia WS → fire_cue: {msg.get('cue_id')}")
                     await api_fire_cue(FireCueRequest(cue_id=msg["cue_id"]))
                 elif msg.get("type") == "reset":

@@ -807,6 +807,10 @@ function wsLost(gen, why) {
   dropWS();
   const r = wsRetry || (wsRetry = { attempt: 0, since: Date.now(), timer: null });
   clearTimeout(r.timer);
+  // Rosso esattamente a 60 s, senza aspettare il prossimo tentativo
+  if (!r.failTimer) r.failTimer = setTimeout(() => {
+    if (wsRetry === r && link.ws !== 'ok' && link.ws !== 'elsewhere') setLink('ws', 'failed');
+  }, FAIL_AFTER_MS);
   const delay = backoffDelay(r.attempt++);
   const failed = Date.now() - r.since >= FAIL_AFTER_MS;
   setLink('ws', failed ? 'failed' : 'reconnecting');
@@ -995,6 +999,9 @@ function lkLost(gen, why) {
   if (gen !== lkGen) return;
   const r = lkRetry || (lkRetry = { attempt: 0, since: Date.now(), timer: null });
   clearTimeout(r.timer);
+  if (!r.failTimer) r.failTimer = setTimeout(() => {
+    if (lkRetry === r && link.lk !== 'ok' && link.lk !== 'elsewhere') setLink('lk', 'failed');
+  }, FAIL_AFTER_MS);
   const delay = backoffDelay(r.attempt++);
   const failed = Date.now() - r.since >= FAIL_AFTER_MS;
   setLink('lk', failed ? 'failed' : 'reconnecting');
