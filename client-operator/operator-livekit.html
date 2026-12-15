@@ -62,7 +62,8 @@ body {
 .replay-btn:active { background:#00A8FF11; border-color:var(--accent); }
 
 .log-box { width:100%; background:var(--surface); border:1px solid var(--border); border-radius:8px; overflow:hidden; }
-.log-header { padding:6px 14px; font-size:10px; letter-spacing:3px; color:var(--muted); border-bottom:1px solid var(--border); }
+.log-header { padding:6px 14px; font-size:10px; letter-spacing:3px; color:var(--muted); border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; }
+#kaBtn { background:none; border:1px solid var(--border); border-radius:4px; color:var(--muted); font-family:monospace; font-size:9px; letter-spacing:1px; padding:3px 8px; cursor:pointer; }
 .log-entries { height:80px; overflow-y:auto; padding:8px 14px; display:flex; flex-direction:column; gap:3px; }
 .log-entry { display:flex; gap:10px; font-size:11px; }
 .log-time { color:var(--muted); min-width:72px; }
@@ -216,7 +217,10 @@ body[data-tally="program"] .ptt-btn.active .ptt-label { color:#fff; }
 <body>
 
 <!-- Silent audio loop — Spotify approach -->
-<audio id="silentAudio" loop preload="auto" style="display:none" src="/operator/silent.mp3"></audio>
+<!-- Sottofondo che tiene l'app "in riproduzione" (0.15.0): tono a 19 kHz, inaudibile.
+     Prima puntava a silent.mp3, che non esisteva: il sottofondo non partiva mai e alcuni
+     telefoni (Honor/MagicOS) congelano dopo ~1 min un'app che non produce audio vero. -->
+<audio id="silentAudio" loop preload="auto" style="display:none" src="/operator/keepalive.wav"></audio>
 
 <!-- Unlock overlay -->
 <div id="overlay">
@@ -307,7 +311,7 @@ body[data-tally="program"] .ptt-btn.active .ptt-label { color:#fff; }
 </button>
 
 <div class="log-box">
-  <div class="log-header">LOG</div>
+  <div class="log-header">LOG <button id="kaBtn" onclick="cycleKeepalive()" title="Livello del sottofondo inaudibile che tiene sveglia l'app a schermo bloccato">SOTTOFONDO</button></div>
   <div class="log-entries" id="logEntries"></div>
 </div>
 
@@ -549,8 +553,10 @@ async function unlock() {
 
   // Avvia silent audio (Spotify approach)
   const silent = document.getElementById("silentAudio");
-  silent.volume = 0.001;
-  silent.play().catch(()=>{});
+  applyKeepalive();
+  silent.play()
+    .then(() => addLog(`Sottofondo attivo (${KEEPALIVE_LEVELS[kaIndex].label})`, 'ok'))
+    .catch(e => addLog('Sottofondo non avviato: ' + e.message, 'err'));
 
   // MediaSession
   if ('mediaSession' in navigator) {
@@ -682,7 +688,34 @@ document.addEventListener('visibilitychange', () => {
     diag.hiddenAt = 0;
   }
 });
-document.getElementById('silentAudio').addEventListener('pause', () => diagLog('audio silenzioso fermato dal sistema'));
+document.getElementById('silentAudio').addEventListener('pause', () => diagLog('sottofondo fermato dal sistema'));
+document.getElementById('silentAudio').addEventListener('error', () => addLog('Sottofondo: file non caricato', 'err'));
+
+// Livello del sottofondo (file a -40 dBFS, scalato dal volume dell'elemento).
+// Pulsante SOTTOFONDO nel LOG, per trovare il livello minimo che basta al telefono.
+const KEEPALIVE_LEVELS = [
+  { label: 'SPENTO', vol: 0 },          // come prima: solo zeri
+  { label: '-60 dB', vol: 0.1 },
+  { label: '-50 dB', vol: 0.316 },
+  { label: '-40 dB', vol: 1 },
+];
+let kaIndex = (() => {
+  try { const i = KEEPALIVE_LEVELS.findIndex(l => l.label === localStorage.getItem('tvi_keepalive')); return i >= 0 ? i : 2; }
+  catch (e) { return 2; }
+})();
+function applyKeepalive() {
+  const lvl = KEEPALIVE_LEVELS[kaIndex];
+  document.getElementById('silentAudio').volume = lvl.vol;
+  document.getElementById('kaBtn').textContent = `SOTTOFONDO ${lvl.label}`;
+}
+function cycleKeepalive() {
+  kaIndex = (kaIndex + 1) % KEEPALIVE_LEVELS.length;
+  try { localStorage.setItem('tvi_keepalive', KEEPALIVE_LEVELS[kaIndex].label); } catch (e) {}
+  applyKeepalive();
+  if (serviceStarted) document.getElementById('silentAudio').play().catch(() => {});
+  addLog(`Sottofondo: ${KEEPALIVE_LEVELS[kaIndex].label}`, 'warn');
+}
+applyKeepalive();
 
 function backoffDelay(attempt) {
   const base = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
