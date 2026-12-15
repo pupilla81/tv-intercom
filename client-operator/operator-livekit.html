@@ -613,8 +613,8 @@ function applyTally(stateVal) {
   const w = document.getElementById('tallyWord');
   if (w) w.textContent = TALLY_WORDS[s];
   // Vibra quando si ENTRA in onda (transizione verso program)
-  if (s === 'program' && lastTally !== 'program' && navigator.vibrate) {
-    navigator.vibrate([300, 80, 300]);
+  if (s === 'program' && lastTally !== 'program') {
+    buzz([300, 80, 300]);
   }
   if (s !== lastTally) addLog(`Tally: ${TALLY_WORDS[s]}`, s === 'program' ? 'err' : s === 'preview' ? 'ok' : '');
   lastTally = s;
@@ -1077,7 +1077,7 @@ async function connectLiveKit() {
     // in tasca) e la chiamata CALL in corso si considera accolta
     room.on(RoomEvent.TrackUnmuted, (pub, participant) => {
       if (stale() || participant?.identity !== 'director' || pub?.kind !== 'audio') return;
-      if (navigator.vibrate) navigator.vibrate(150);
+      buzz(150);
       if (callPending) clearCall(true);
     });
     room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
@@ -1144,7 +1144,7 @@ let micOpen = false;
 function micOn() {
   if (regiaMuted) {
     addLog("Microfono chiuso dalla regia: non puoi aprirlo", "err");
-    if (navigator.vibrate) navigator.vibrate(200);
+    buzz(200);
     return;
   }
   if (!localTrack) return;
@@ -1173,6 +1173,18 @@ function micOff() {
 // secondo l'impostazione dell'intercom-board, resta chiuso oppure torna com'era.
 // ---------------------------------------------------------------------------
 let regiaMuted = false, ownOpenBeforeRegia = false;
+// ---------------------------------------------------------------------------
+// VIBRAZIONE (0.16.0). Nell'app Android il WebView ignora navigator.vibrate:
+// si usa il comando nativo Android.vibrate("on,off,on…") esposto dall'app.
+// Nel browser (PWA) resta navigator.vibrate.
+// ---------------------------------------------------------------------------
+function buzz(pattern) {
+  const p = Array.isArray(pattern) ? pattern : [pattern];
+  try {
+    if (window.Android && typeof window.Android.vibrate === 'function') { window.Android.vibrate(p.join(',')); return; }
+  } catch (e) {}
+  try { if (navigator.vibrate) navigator.vibrate(p); } catch (e) {}
+}
 function pttIdleLabel() { return regiaMuted ? "MIC CHIUSO DALLA REGIA" : "TOCCA PER PARLARE"; }
 function applyRegiaMute(muted, restore, initial) {
   const btn = document.getElementById("pttBtn");
@@ -1184,7 +1196,7 @@ function applyRegiaMute(muted, restore, initial) {
     btn.classList.add("regia-muted");
     document.getElementById("pttLabel").textContent = pttIdleLabel();
     addLog("🎙 La regia ha chiuso il tuo microfono", "err");
-    if (navigator.vibrate) navigator.vibrate([100, 60, 100]);
+    buzz([100, 60, 100]);
   } else {
     if (!regiaMuted) return;
     regiaMuted = false;
