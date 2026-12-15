@@ -464,7 +464,10 @@ async def send_instruction_to_camera(instr, cue_id: str):
         elapsed = (time.time() - t0) * 1000
         log.error(f"  ❌ CAM{instr.camera} invio fallito dopo {elapsed:.0f}ms: {e}",
                   exc_info=True)
-        state.operator_connections.pop(instr.camera, None)
+        # Togli la connessione solo se è ancora quella usata (la camera potrebbe
+        # essersi già riconnessa nel frattempo)
+        if state.operator_connections.get(instr.camera) is ws:
+            state.operator_connections.pop(instr.camera, None)
 
 # ---------------------------------------------------------------------------
 # Code per camera — invio sequenziale per evitare crash su fire rapido
@@ -1444,9 +1447,15 @@ async def api_logs_level(level: str = "INFO"):
 async def ws_camera(websocket: WebSocket, camera_id: int):
     await websocket.accept()
     old_ws = state.operator_connections.get(camera_id)
-    if old_ws:
-        log.warning(f"📷 CAM{camera_id} riconnessa — sostituisco vecchia connessione")
     state.operator_connections[camera_id] = websocket
+    if old_ws is not None and old_ws is not websocket:
+        log.warning(f"📷 CAM{camera_id} riconnessa — sostituisco vecchia connessione")
+        # La vecchia può essere una connessione bloccata (rete mobile): la chiudiamo
+        # noi, così il suo handler esce subito. Grazie al controllo in _camera_ws_gone
+        # non tocca la connessione nuova.
+        # In background: su una connessione bloccata la chiusura può attendere
+        # fino al timeout e non deve rallentare la connessione nuova.
+        asyncio.create_task(_close_quietly(old_ws))
     state.camera_last_ping[camera_id] = time.time()
     _start_camera_worker(camera_id)
     log.info(f"📷 CAM{camera_id} connessa (+ queue worker) | "
@@ -1487,7 +1496,13 @@ async def ws_camera(websocket: WebSocket, camera_id: int):
             msg = json.loads(data)
 
             if msg.get("type") == "ping":
-                state.camera_last_ping[camera_id] = time.time()
+                now = time.time()
+                gap = now - state.camera_last_ping.get(camera_id, now)
+                if gap > 10:
+                    # Diagnostica: l'app manda un ping ogni 5 s; un buco lungo vuol dire
+                    # telefono che rallenta o congela l'app (es. schermo bloccato)
+                    log.warning(f"📡 CAM{camera_id} ping dopo {gap:.0f}s di silenzio")
+                state.camera_last_ping[camera_id] = now
                 await websocket.send_text(json.dumps({"type": "pong"}))
 
             elif msg.get("type") == "replay":
@@ -1518,27 +1533,41 @@ async def ws_camera(websocket: WebSocket, camera_id: int):
                 log.debug(f"  CAM{camera_id} msg sconosciuto: {msg.get('type')}")
 
     except WebSocketDisconnect:
-        state.operator_connections.pop(camera_id, None)
-        state.camera_last_ping.pop(camera_id, None)
-        _stop_camera_worker(camera_id)
-        log.info(f"📷 CAM{camera_id} disconnessa (queue worker fermato) | "
-                 f"camere online: {list(state.operator_connections.keys())}")
-        await notify_directors({
-            "type": "camera_disconnected",
-            "camera": camera_id,
-            "cameras_online": list(state.operator_connections.keys()),
-        })
+        await _camera_ws_gone(camera_id, websocket)
     except Exception as e:
-        state.operator_connections.pop(camera_id, None)
-        state.camera_last_ping.pop(camera_id, None)
-        _stop_camera_worker(camera_id)
-        log.error(f"📷 CAM{camera_id} errore WS (queue worker fermato): {e}",
-                  exc_info=True)
-        await notify_directors({
-            "type": "camera_disconnected",
-            "camera": camera_id,
-            "cameras_online": list(state.operator_connections.keys()),
-        })
+        if state.operator_connections.get(camera_id) is websocket:
+            log.error(f"📷 CAM{camera_id} errore WS: {e}", exc_info=True)
+        await _camera_ws_gone(camera_id, websocket)
+
+
+async def _close_quietly(ws: WebSocket):
+    try:
+        await ws.close(code=4000)
+    except Exception:
+        pass
+
+
+async def _camera_ws_gone(camera_id: int, websocket: WebSocket):
+    """Pulizia alla chiusura di un WebSocket camera.
+
+    Se nel frattempo la camera si è riconnessa, la connessione registrata è
+    un'altra: in quel caso non si toglie nulla (altrimenti la camera nuova
+    resterebbe senza istruzioni pur risultando collegata sul telefono).
+    """
+    if state.operator_connections.get(camera_id) is not websocket:
+        log.info(f"📷 CAM{camera_id} chiusa una connessione non più registrata "
+                 f"(sostituita da una nuova o già tolta dal controllo dei ping)")
+        return
+    state.operator_connections.pop(camera_id, None)
+    state.camera_last_ping.pop(camera_id, None)
+    _stop_camera_worker(camera_id)
+    log.info(f"📷 CAM{camera_id} disconnessa (queue worker fermato) | "
+             f"camere online: {list(state.operator_connections.keys())}")
+    await notify_directors({
+        "type": "camera_disconnected",
+        "camera": camera_id,
+        "cameras_online": list(state.operator_connections.keys()),
+    })
 
 # ---------------------------------------------------------------------------
 # WebSocket — Pannello Regia
@@ -1573,7 +1602,10 @@ async def ws_director(websocket: WebSocket):
             data = await websocket.receive_text()
             msg = json.loads(data)
             try:
-                if msg.get("type") == "fire_cue":
+                if msg.get("type") == "ping":
+                    # Controllo della linea da dashboard e intercom-board (0.15.0)
+                    await websocket.send_text(json.dumps({"type": "pong"}))
+                elif msg.get("type") == "fire_cue":
                     log.debug(f"  Regia WS → fire_cue: {msg.get('cue_id')}")
                     await api_fire_cue(FireCueRequest(cue_id=msg["cue_id"]))
                 elif msg.get("type") == "reset":
