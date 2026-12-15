@@ -1,6 +1,6 @@
 ## [0.15.0] - 2026-12-15 — Recupero della connessione
 
-Branch `feature/hardening` (punti 10.2a e 10.2b di `claude/features-evaluation.md`). Da provare sul campo prima del merge in `main`.
+Branch `feature/hardening` (punti 10.2a e 10.2b di `claude/features-evaluation.md`), unito in `main` il 15/12/2026. Provato sul campo: modalità aereo, connessione bloccata, riavvio del server e di LiveKit, Wi-Fi della regia spento, stessa camera su due telefoni, schermo bloccato (Honor 400 per 40 min con cuffia Bluetooth, Huawei P20 Pro).
 
 ### Aggiunto
 - **Intercom-board, riconnessione automatica delle room LiveKit**: prima, su `Disconnected`, la regia scriveva solo nel log e la camera restava muta fino al ricaricamento della pagina. Ora ogni room (cam1…camN e general) si ricollega da sola:
