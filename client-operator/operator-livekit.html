@@ -966,28 +966,63 @@ function checkHeartbeat() {
 }
 
 function requestReplay() {
-  if (lastAudioBlob) playAudioBlob(lastAudioBlob);
+  if (lastAudioBlob) playAudioBlob(lastAudioBlob, true);
   else if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "replay" }));
 }
 
-async function playAudioBlob(blob) {
+// Audio delle istruzioni (0.16.1).
+// Prima ogni istruzione creava un AudioContext nuovo: su iPhone, a schermo bloccato,
+// nasceva sospeso e partiva solo allo sblocco, così le cue arrivate durante il blocco
+// suonavano tutte insieme. Ora si usa il motore audio del sottofondo (kaCtx), creato
+// col tocco su ENTRA IN SERVIZIO e sempre acceso. Se l'audio non può partire subito,
+// l'istruzione non viene suonata più tardi: una cue in ritardo non vale più
+// (resta disponibile con RIASCOLTA).
+const INSTR_MAX_DELAY_MS = 4000;
+async function playAudioBlob(blob, isReplay = false) {
+  const receivedAt = Date.now();
+  const tooLate = (why) => {
+    addLog(`Istruzione non suonata: ${why} (premi RIASCOLTA per sentirla)`, 'err');
+    return true;
+  };
+  let ab;
+  try { ab = await blob.arrayBuffer(); } catch (e) { return tooLate('audio illeggibile'); }
+
+  // 1) Motore audio già acceso (lo stesso del sottofondo)
+  const ctx = (kaCtx && kaCtx.state !== 'closed') ? kaCtx : null;
+  if (ctx) {
+    try {
+      if (ctx.state !== 'running') {
+        // Allo RIASCOLTA c'è il tocco dell'operatore: si può riaccendere
+        await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, isReplay ? 1500 : 300))]);
+      }
+      const buf = await ctx.decodeAudioData(ab.slice(0));
+      if (ctx.state !== 'running') return tooLate(`audio sospeso dal sistema (${ctx.state})`);
+      if (!isReplay && Date.now() - receivedAt > INSTR_MAX_DELAY_MS) return tooLate('arrivata in ritardo');
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+      src.start(0);
+      if (document.hidden) diagLog('audio istruzione avviato (in secondo piano)');
+      return;
+    } catch (e) {
+      diagLog(`audio istruzione: motore condiviso non disponibile (${e.message})`, 'warn', true);
+    }
+  }
+
+  // 2) Riserva: motore audio nuovo, ma senza aspettare lo sblocco dello schermo
   try {
-    const ab  = await blob.arrayBuffer();
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    await ctx.resume();
-    if (ctx.state !== 'running') diagLog(`audio istruzione NON riprodotto: AudioContext ${ctx.state}`, 'err', true);
-    else if (document.hidden) diagLog('audio istruzione avviato (in secondo piano)');
-    const buf = await ctx.decodeAudioData(ab);
-    const src = ctx.createBufferSource();
+    const c2 = new (window.AudioContext || window.webkitAudioContext)();
+    await Promise.race([c2.resume(), new Promise(r => setTimeout(r, 1000))]);
+    if (c2.state !== 'running') { c2.close().catch(() => {}); return tooLate(`audio sospeso dal sistema (${c2.state})`); }
+    const buf = await c2.decodeAudioData(ab.slice(0));
+    if (!isReplay && Date.now() - receivedAt > INSTR_MAX_DELAY_MS) { c2.close().catch(() => {}); return tooLate('arrivata in ritardo'); }
+    const src = c2.createBufferSource();
     src.buffer = buf;
-    src.connect(ctx.destination);
-    src.onended = () => ctx.close();
+    src.connect(c2.destination);
+    src.onended = () => c2.close().catch(() => {});
     src.start(0);
-  } catch(e) {
-    const url = URL.createObjectURL(blob);
-    const a = new Audio(url);
-    a.onended = () => URL.revokeObjectURL(url);
-    a.play().catch(err => diagLog(`audio istruzione NON riprodotto: ${err.name}`, 'err', true));
+  } catch (e) {
+    tooLate(e.message || 'errore audio');
   }
 }
 

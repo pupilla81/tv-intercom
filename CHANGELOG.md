@@ -1,3 +1,11 @@
+## [0.16.1] - 2026-12-16 — Istruzioni a schermo bloccato su iPhone
+
+Branch `fix/ios-instructions-audio`.
+
+### Corretto
+- **iPhone (Safari e Chrome), istruzioni a schermo bloccato**: la voce della regia passava, le istruzioni no; allo sblocco si sentivano tutte insieme (es. 3 cue mandate a schermo bloccato, ascoltate in fila appena sbloccato). Ogni istruzione creava un motore audio (`AudioContext`) nuovo, che iOS a schermo bloccato fa nascere in pausa e avvia solo allo sblocco. Ora le istruzioni suonano sul motore audio del sottofondo, creato col tocco su ENTRA IN SERVIZIO e sempre acceso
+- **Mai più cue accumulate**: se un'istruzione non può partire subito (audio sospeso dal sistema, o ritardo oltre 4 s) non viene suonata più tardi, e il LOG lo scrive con l'invito a premere RIASCOLTA. Coerente con la regola delle cue: una cue in ritardo non vale più. RIASCOLTA, che parte da un tocco dell'operatore, riaccende l'audio se serve
+
 ## [0.16.0] - 2026-12-15 — Controlli di regia: CHIUDI TUTTI, chiamata, microfono chiuso dalla regia, SETTINGS
 
 Branch `feature/intercom-controls` (punti 10.2c e 10.3 "Tasto CALL" / "Sblocca tutti" di `claude/features-evaluation.md`), unito in `main` il 15/12/2026. Provati sul campo CHIUDI TUTTI, chiamata, microfono chiuso dalla regia e SETTINGS. La vibrazione nell'app Android resta da provare: richiede di ricompilare l'app, rimandato alla Fase 4 (app nativa); fino ad allora l'app si comporta come prima.
